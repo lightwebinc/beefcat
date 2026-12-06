@@ -28,12 +28,12 @@ fmt-check:
 #  - go.mod and go.sum are tidy, and no module is replaced;
 #  - the direct set is exactly go-sdk, bcommon and bcommon's devkit
 #    (imported only by the devchain command);
-#  - go-sdk resolves to exactly the version bcommon pins. Minimal version
+#  - go-sdk resolves to exactly DEPS_SDK, at or above bcommon's pin. Minimal version
 #    selection takes the higher of two pins, so a library asking for a
 #    later go-sdk would change what beefcat ships without a line changing
 #    here.
 DEPS_DIRECT := github.com/bsv-blockchain/go-sdk github.com/lightwebinc/bcommon github.com/lightwebinc/bcommon/devkit
-DEPS_SDK    := github.com/bsv-blockchain/go-sdk v1.7.8
+DEPS_SDK    := github.com/bsv-blockchain/go-sdk v1.7.11
 
 deps-check:
 	@set -eu; \
