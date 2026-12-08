@@ -38,7 +38,7 @@ func TestRecordAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	l = mustOpen(t, path)
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	if c, ok := l.Lookup(op(1, 0)); !ok || c != ([32]byte{0xaa}) || l.Len() != 1 {
 		t.Fatalf("after reopening: %x %v, %d record(s)", c[:1], ok, l.Len())
 	}
@@ -58,10 +58,10 @@ func TestCrashOrdering(t *testing.T) {
 	}
 	_ = l.Add(op(2, 0), [32]byte{2}, 700) // never synced: still in the buffer
 	// The crash: the descriptor and the lock go, the buffer is lost.
-	l.f.Close()
+	_ = l.f.Close()
 	l.unlock()
 	l = mustOpen(t, path)
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	if _, ok := l.Lookup(op(1, 0)); !ok {
 		t.Fatal("a synced record was lost")
 	}
@@ -85,7 +85,7 @@ func TestTornTail(t *testing.T) {
 	if _, err := f.Write(make([]byte, RecordLen-5)); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
+	_ = f.Close()
 	l = mustOpen(t, path)
 	if l.Len() != 2 {
 		t.Fatalf("%d record(s), want 2", l.Len())
@@ -100,7 +100,7 @@ func TestTornTail(t *testing.T) {
 		t.Fatalf("file is %d bytes, want %d", st.Size(), want)
 	}
 	l = mustOpen(t, path)
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	if _, ok := l.Lookup(op(3, 0)); !ok || l.Len() != 3 {
 		t.Fatalf("after the torn tail: %d record(s)", l.Len())
 	}
@@ -132,7 +132,7 @@ func TestPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	l = mustOpen(t, path)
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	if l.Len() != 6 || l.Floor() != 705 {
 		t.Fatalf("%d record(s) after reopening, want 6; floor %d, want 705", l.Len(), l.Floor())
 	}
@@ -156,7 +156,7 @@ func TestLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	l = mustOpen(t, path)
-	l.Close()
+	_ = l.Close()
 }
 
 func TestNotALog(t *testing.T) {

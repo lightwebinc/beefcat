@@ -59,11 +59,11 @@ func cat(t testing.TB, stdin []byte, args ...string) (int, []byte, string) {
 	if _, err := in.Seek(0, 0); err != nil {
 		t.Fatal(err)
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	out, _ := os.Create(filepath.Join(dir, "stdout"))
 	errf, _ := os.Create(filepath.Join(dir, "stderr"))
-	defer out.Close()
-	defer errf.Close()
+	defer func() { _ = out.Close() }()
+	defer func() { _ = errf.Close() }()
 	code := run(context.Background(), args, in, out, errf)
 	o, _ := os.ReadFile(out.Name())
 	e, _ := os.ReadFile(errf.Name())
@@ -489,7 +489,7 @@ func TestTCP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer l.Close()
+		defer func() { _ = l.Close() }()
 		return fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
 	}
 	data := random(2500)
@@ -795,7 +795,7 @@ func TestLargeRefusalReachesSender(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
-	l.Close()
+	_ = l.Close()
 	done := listenOnce(t, r, p, "-k", r.identity(r.newHome(1)))
 	code, e := dial(t, random(200<<18), "-home", r.home, "-chunk", "256K", "127.0.0.1", p)
 	if code != exitUntrusted || !strings.Contains(e, "THE FAR END REFUSED THIS DATA") {
@@ -1085,7 +1085,7 @@ func TestNoPostageSpentAfterSendReturns(t *testing.T) {
 	}
 	left := h.st.Remaining()
 	_, _ = pw.Write([]byte("three\nfour\n"))
-	pw.Close()
+	_ = pw.Close()
 	time.Sleep(100 * time.Millisecond)
 	if got := h.st.Remaining(); got != left {
 		t.Fatalf("postage went from %d to %d after the send returned", left, got)
@@ -1158,7 +1158,7 @@ func TestReplay(t *testing.T) {
 	if code, out, e := r.verify(s, "-seen", seenFile); code != exitError || len(out) != 0 || !strings.Contains(e, "in use by another beefcat command") {
 		t.Fatalf("a held record: exit %d\n%s", code, e)
 	}
-	l.Close()
+	_ = l.Close()
 }
 
 // Two carriers signed on one funding output, sent as two streams: the
@@ -1273,7 +1273,7 @@ func TestSeenForgetsOldOutputs(t *testing.T) {
 	low := r.chain.Height() - 3
 	fallen := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		if q.URL.Path == "/v1/tip" {
-			fmt.Fprintf(w, `{"height":%d}`, low)
+			_, _ = fmt.Fprintf(w, `{"height":%d}`, low)
 			return
 		}
 		r.chain.ServeHTTP(w, q)
@@ -1409,7 +1409,7 @@ func TestTCPVerdictSaysWhatWasChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
-	l.Close()
+	_ = l.Close()
 	seenFile := filepath.Join(t.TempDir(), "seen")
 	done := listenOnce(t, r, p, "-k", r.key, "-seen", seenFile, "-max-age", "6")
 	code, e := dial(t, []byte("hello"), "-home", r.home, "127.0.0.1", p)

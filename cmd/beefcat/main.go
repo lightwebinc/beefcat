@@ -99,7 +99,7 @@ type global struct {
 
 func (g *global) say(format string, args ...any) {
 	if !g.quiet {
-		fmt.Fprintf(g.stderr, "beefcat: "+format+"\n", args...)
+		_, _ = fmt.Fprintf(g.stderr, "beefcat: "+format+"\n", args...)
 	}
 }
 
@@ -108,7 +108,7 @@ func (g *global) flagSet(name, help string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(g.stderr)
 	fs.Usage = func() {
-		fmt.Fprint(g.stderr, help, "\n\nflags:\n")
+		_, _ = fmt.Fprint(g.stderr, help, "\n\nflags:\n")
 		fs.PrintDefaults()
 	}
 	fs.StringVar(&g.home, "home", defaultHome(), "the sender's home directory (BEEFCAT_HOME)")
@@ -256,17 +256,17 @@ func main() {
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr *os.File) int {
 	g := &global{stdin: stdin, stdout: stdout, stderr: stderr}
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usageText)
+		_, _ = fmt.Fprint(stderr, usageText)
 		return exitUsage
 	}
 	var code int
 	var err error
 	switch args[0] {
 	case "help", "-h", "-help", "--help":
-		fmt.Fprint(stdout, usageText)
+		_, _ = fmt.Fprint(stdout, usageText)
 		return exitOK
 	case "version", "-version", "--version":
-		fmt.Fprintln(stdout, "beefcat", buildVersion())
+		_, _ = fmt.Fprintln(stdout, "beefcat", buildVersion())
 		return exitOK
 	case "init":
 		err = cmdInit(ctx, g, args[1:])
@@ -291,11 +291,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr *os
 		return exitOK
 	case errors.As(err, &u):
 		if u != "" {
-			fmt.Fprintln(stderr, "beefcat:", string(u))
+			_, _ = fmt.Fprintln(stderr, "beefcat:", string(u))
 		}
 		return exitUsage
 	}
-	fmt.Fprintln(stderr, "beefcat:", err)
+	_, _ = fmt.Fprintln(stderr, "beefcat:", err)
 	if code != 0 {
 		return code
 	}

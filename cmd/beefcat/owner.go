@@ -141,7 +141,7 @@ func cmdInit(_ context.Context, g *global, args []string) error {
 	case err != nil:
 		return err
 	default:
-		fmt.Fprintln(g.stdout, "created", g.home)
+		_, _ = fmt.Fprintln(g.stdout, "created", g.home)
 	}
 	if err := os.Chmod(g.home, 0o700); err != nil {
 		return err
@@ -158,7 +158,7 @@ func (g *global) printIdentity(e *bwallet.Embedded) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(g.stdout, "identity     %s\nfund address %s (%s)\n", e.Signer().IdentityHex(), addr, g.cfg.Network)
+	_, _ = fmt.Fprintf(g.stdout, "identity     %s\nfund address %s (%s)\n", e.Signer().IdentityHex(), addr, g.cfg.Network)
 	return nil
 }
 
@@ -196,13 +196,13 @@ func cmdStatus(ctx context.Context, g *global, args []string) error {
 		haveTip = true
 	}
 	out := g.stdout
-	fmt.Fprintf(out, "home         %s\nnetwork      %s\n", g.home, g.cfg.Network)
+	_, _ = fmt.Fprintf(out, "home         %s\nnetwork      %s\n", g.home, g.cfg.Network)
 	if err := g.printIdentity(e); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "headers      %s\nchain        %s\nsettle       %s\n", orNone(g.cfg.Headers), orNone(g.cfg.Chain), orNone(g.cfg.Settle))
-	fmt.Fprintf(out, "pool         %d output(s), %d sat\n", e.Pool.Count(), e.Pool.Balance())
-	fmt.Fprintf(out, "postage      %d carrier(s) left (up to %d bytes of data)\n", st.Remaining(), st.Remaining()*wire.MaxData)
+	_, _ = fmt.Fprintf(out, "headers      %s\nchain        %s\nsettle       %s\n", orNone(g.cfg.Headers), orNone(g.cfg.Chain), orNone(g.cfg.Settle))
+	_, _ = fmt.Fprintf(out, "pool         %d output(s), %d sat\n", e.Pool.Count(), e.Pool.Balance())
+	_, _ = fmt.Fprintf(out, "postage      %d carrier(s) left (up to %d bytes of data)\n", st.Remaining(), st.Remaining()*wire.MaxData)
 	for _, t := range st.Trees {
 		state := fmt.Sprintf("mined at height %d", t.Height)
 		if haveTip && t.BumpHex != "" {
@@ -221,12 +221,12 @@ func cmdStatus(ctx context.Context, g *global, args []string) error {
 				state += " (not mined yet)"
 			}
 		}
-		fmt.Fprintf(out, "tree         %s %d of %d left, %s\n", t.Txid, t.Remaining(), t.Count, state)
+		_, _ = fmt.Fprintf(out, "tree         %s %d of %d left, %s\n", t.Txid, t.Remaining(), t.Count, state)
 	}
 	for _, p := range st.Pending {
-		fmt.Fprintf(out, "tree         %s signed and not recorded as mined; `beefcat fund` asks what became of it\n", p.Tree.Txid)
+		_, _ = fmt.Fprintf(out, "tree         %s signed and not recorded as mined; `beefcat fund` asks what became of it\n", p.Tree.Txid)
 	}
-	fmt.Fprintf(out, "sent         %d carrier(s), %d bytes of data\n", st.SentCarriers, st.SentBytes)
+	_, _ = fmt.Fprintf(out, "sent         %d carrier(s), %d bytes of data\n", st.SentCarriers, st.SentBytes)
 	return nil
 }
 
@@ -655,11 +655,11 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 		}
 	}
 	if maxAge > 0 {
-		fmt.Fprintf(g.stdout, "postage for %d carrier(s) no more than %d block(s) old, %d in all; pool %d output(s), %d sat\n",
+		_, _ = fmt.Fprintf(g.stdout, "postage for %d carrier(s) no more than %d block(s) old, %d in all; pool %d output(s), %d sat\n",
 			h.st.RemainingFrom(minHeight), maxAge, h.st.Remaining(), h.e.Pool.Count(), h.e.Pool.Balance())
 		return nil
 	}
-	fmt.Fprintf(g.stdout, "postage for %d carrier(s), up to %d bytes of data; pool %d output(s), %d sat\n",
+	_, _ = fmt.Fprintf(g.stdout, "postage for %d carrier(s), up to %d bytes of data; pool %d output(s), %d sat\n",
 		h.st.Remaining(), h.st.Remaining()*wire.MaxData, h.e.Pool.Count(), h.e.Pool.Balance())
 	return nil
 }
@@ -672,7 +672,7 @@ func readBEEF(stdin io.Reader, path string) ([]byte, error) {
 		if err != nil {
 			return nil, usage("-beef: %v", err)
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		r = f
 	}
 	const bound = 2*guard.DefaultBound + 2
@@ -756,15 +756,15 @@ func cmdSweep(ctx context.Context, g *global, args []string) error {
 		}
 	}
 	if len(todo) == 0 {
-		fmt.Fprintln(g.stdout, "nothing to sweep")
+		_, _ = fmt.Fprintln(g.stdout, "nothing to sweep")
 		return nil
 	}
 	if !*yes {
 		for _, id := range todo {
 			t := st.Tree(id)
-			fmt.Fprintf(g.stdout, "would sweep tree %s: %d output(s), %d of them carrying data already sent\n", id, t.Count, t.Next)
+			_, _ = fmt.Fprintf(g.stdout, "would sweep tree %s: %d output(s), %d of them carrying data already sent\n", id, t.Count, t.Next)
 		}
-		fmt.Fprintln(g.stdout, "nothing was spent; run again with -yes")
+		_, _ = fmt.Fprintln(g.stdout, "nothing was spent; run again with -yes")
 		return nil
 	}
 	e, err := g.engine(ctx, h, *wait)
@@ -809,7 +809,7 @@ func cmdSweep(ctx context.Context, g *global, args []string) error {
 			if err := st.Save(); err != nil {
 				return err
 			}
-			fmt.Fprintf(g.stdout, "swept tree %s in %s, mined at height %d\n", id, sw.Txid, height)
+			_, _ = fmt.Fprintf(g.stdout, "swept tree %s in %s, mined at height %d\n", id, sw.Txid, height)
 			continue
 		}
 		tree, err := e.payer.Kept.Tx(id)
@@ -868,7 +868,7 @@ func cmdSweep(ctx context.Context, g *global, args []string) error {
 		if err := st.Save(); err != nil {
 			return err
 		}
-		fmt.Fprintf(g.stdout, "swept tree %s in %s, mined at height %d: %d output(s), %d of them carrying data already sent\n", id, tx.TxID(), height, t.Count, used)
+		_, _ = fmt.Fprintf(g.stdout, "swept tree %s in %s, mined at height %d: %d output(s), %d of them carrying data already sent\n", id, tx.TxID(), height, t.Count, used)
 	}
 	return nil
 }

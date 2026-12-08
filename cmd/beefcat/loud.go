@@ -82,7 +82,7 @@ func (g *global) banner(color string, lines ...string) {
 	if tty {
 		b.WriteString("\a")
 	}
-	fmt.Fprint(g.stderr, b.String())
+	_, _ = fmt.Fprint(g.stderr, b.String())
 }
 
 // wrap breaks s into lines of at most width characters, at spaces.

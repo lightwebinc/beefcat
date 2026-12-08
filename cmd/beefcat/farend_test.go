@@ -13,7 +13,7 @@ func TestFarEndCloseWithoutVerdictIsLoud(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	g := &global{stderr: f, quiet: true}
 	if code := g.farEnd(""); code != exitError {
 		t.Fatalf("exit %d, want %d", code, exitError)

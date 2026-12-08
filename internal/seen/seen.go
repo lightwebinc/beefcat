@@ -99,7 +99,7 @@ func open(path string) (*Log, error) {
 	l := &Log{path: path, f: f, m: map[Outpoint]entry{}}
 	st, err := f.Stat()
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	if st.Size() < int64(len(magic)) {
@@ -107,11 +107,11 @@ func open(path string) (*Log, error) {
 		// A short file of anything else is not ours to replace.
 		head := make([]byte, st.Size())
 		if _, err := io.ReadFull(f, head); err != nil || !bytes.HasPrefix([]byte(magic), head) {
-			f.Close()
+			_ = f.Close()
 			return nil, fmt.Errorf("%w: %s", ErrFormat, path)
 		}
 		if err := l.reset(nil, 0); err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, err
 		}
 		return l, nil
@@ -119,7 +119,7 @@ func open(path string) (*Log, error) {
 	br := bufio.NewReaderSize(f, 1<<20)
 	head := make([]byte, len(magic))
 	if _, err := io.ReadFull(br, head); err != nil || !bytes.Equal(head, []byte(magic)) {
-		f.Close()
+		_ = f.Close()
 		return nil, fmt.Errorf("%w: %s", ErrFormat, path)
 	}
 	var rec [RecordLen]byte
@@ -129,7 +129,7 @@ func open(path string) (*Log, error) {
 			if err == io.EOF || err == io.ErrUnexpectedEOF {
 				break
 			}
-			f.Close()
+			_ = f.Close()
 			return nil, err
 		}
 		var o Outpoint
@@ -148,16 +148,16 @@ func open(path string) (*Log, error) {
 	}
 	if whole != st.Size() {
 		if err := f.Truncate(whole); err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, err
 		}
 		if err := f.Sync(); err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, err
 		}
 	}
 	if _, err := f.Seek(whole, io.SeekStart); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	l.w = bufio.NewWriterSize(f, 64<<10)
@@ -173,7 +173,7 @@ func (l *Log) reset(keep map[Outpoint]entry, floor uint32) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	bw := bufio.NewWriterSize(tmp, 1<<20)
 	_, _ = bw.WriteString(magic)
 	if floor > 0 {
@@ -196,7 +196,7 @@ func (l *Log) reset(keep map[Outpoint]entry, floor uint32) error {
 		return err
 	}
 	if l.f != nil {
-		l.f.Close()
+		_ = l.f.Close()
 		l.f = nil
 	}
 	rerr := os.Rename(tmp.Name(), l.path)
@@ -208,7 +208,7 @@ func (l *Log) reset(keep map[Outpoint]entry, floor uint32) error {
 		return errors.Join(rerr, err)
 	}
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
-		f.Close()
+		_ = f.Close()
 		return errors.Join(rerr, err)
 	}
 	l.f, l.w, l.dirty = f, bufio.NewWriterSize(f, 64<<10), false
@@ -226,7 +226,7 @@ func (l *Log) reset(keep map[Outpoint]entry, floor uint32) error {
 func syncDir(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
-		d.Close()
+		_ = d.Close()
 	}
 }
 
