@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/script"
-	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
@@ -217,9 +216,9 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 		how = "a BRC-29 payment, delivered to its PeerPay inbox at " + n.MessageBox
 	}
 	if !*yes {
-		fmt.Fprintf(g.stdout, "would pay %d sat to %s on network %s: %s\nnothing was spent; run again with -yes\n", pay, to, g.cfg.Network, how)
+		_, _ = fmt.Fprintf(g.stdout, "would pay %d sat to %s on network %s: %s\nnothing was spent; run again with -yes\n", pay, to, g.cfg.Network, how)
 		if len(h.e.Pool.UnprovenTxids()) > 0 {
-			fmt.Fprintln(g.stdout, "change held from unmined payments is not counted; it is collected with -yes")
+			_, _ = fmt.Fprintln(g.stdout, "change held from unmined payments is not counted; it is collected with -yes")
 		}
 		return nil
 	}
@@ -255,7 +254,7 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 		_ = os.Remove(path)
 		return fmt.Errorf("withdraw: the network did not take the payment, and nothing was spent: %w", err)
 	}
-	fmt.Fprintf(g.stdout, "paid %d sat to %s\n  txid   %s\n  notice %s\n", n.Satoshis, to, n.Txid, path)
+	_, _ = fmt.Fprintf(g.stdout, "paid %d sat to %s\n  txid   %s\n  notice %s\n", n.Satoshis, to, n.Txid, path)
 	var derr error
 	if n.Recipient != "" {
 		derr = g.deliverNotice(ctx, sg, n, path)
@@ -281,7 +280,7 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 		return derr
 	}
 	e.payer.Change(tx, height, mp)
-	fmt.Fprintf(g.stdout, "  mined at height %d; pool %d output(s), %d sat\n", height, h.e.Pool.Count(), h.e.Pool.Balance())
+	_, _ = fmt.Fprintf(g.stdout, "  mined at height %d; pool %d output(s), %d sat\n", height, h.e.Pool.Count(), h.e.Pool.Balance())
 	return derr
 }
 
@@ -338,7 +337,7 @@ func (g *global) deliverNotice(ctx context.Context, w wallet.Interface, n notice
 	if _, err := g.writeNotice(n); err != nil {
 		return err
 	}
-	fmt.Fprintf(g.stdout, "  delivered to the payment inbox of %s at %s\n", n.Recipient, n.MessageBox)
+	_, _ = fmt.Fprintf(g.stdout, "  delivered to the payment inbox of %s at %s\n", n.Recipient, n.MessageBox)
 	return nil
 }
 
@@ -373,13 +372,4 @@ func (g *global) readNotice(txid string) (notice, string, error) {
 		return n, "", fmt.Errorf("%s: %w", path, err)
 	}
 	return n, path, nil
-}
-
-// paymentOf is a notice's payment transaction, for tests and inspection.
-func paymentOf(n notice) (*transaction.Transaction, error) {
-	b, err := hex.DecodeString(n.BeefHex)
-	if err != nil {
-		return nil, err
-	}
-	return transaction.NewTransactionFromBEEF(b)
 }

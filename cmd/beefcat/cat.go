@@ -194,7 +194,7 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 		if err != nil {
 			return 0, err
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		w = f
 	default:
 		d := net.Dialer{Timeout: 30 * time.Second}
@@ -202,7 +202,7 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 		if err != nil {
 			return 0, err
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		conn = c.(*net.TCPConn)
 		// A far end that stops reading does not hold the send forever.
 		w = deadlineWriter{conn, wait}
@@ -333,7 +333,7 @@ func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle tim
 	if err != nil {
 		return 0, err
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
 	g.say("listening on %s; proofs are checked against %s", ln.Addr(), g.cfg.Headers)
@@ -344,7 +344,7 @@ func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle tim
 		}
 		return 0, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = ln.Close()
 	stopConn := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopConn()
@@ -400,7 +400,7 @@ func cmdVerify(ctx context.Context, g *global, args []string) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		in = f
 	}
 	rd, err := g.reader(ctx, rf)
@@ -435,7 +435,7 @@ func (s seenLog) Floor() uint32 { return s.l.Floor() }
 func (rd *reader) close() {
 	if rd.seen != nil {
 		if err := rd.seen.Close(); err != nil {
-			fmt.Fprintf(rd.g.stderr, "beefcat: closing the seen-output file: %v\n", err)
+			_, _ = fmt.Fprintf(rd.g.stderr, "beefcat: closing the seen-output file: %v\n", err)
 		}
 	}
 }
@@ -502,11 +502,11 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 		var err error
 		tmp, err = os.CreateTemp(filepath.Dir(rd.save), filepath.Base(rd.save)+".unverified.*")
 		if err != nil {
-			fmt.Fprintln(g.stderr, "beefcat:", err)
+			_, _ = fmt.Fprintln(g.stderr, "beefcat:", err)
 			return exitError, "ERROR the reader could not open its output"
 		}
-		defer os.Remove(tmp.Name())
-		defer tmp.Close()
+		defer func() { _ = os.Remove(tmp.Name()) }()
+		defer func() { _ = tmp.Close() }()
 		out = tmp
 	}
 	bw := bufio.NewWriterSize(out, 1<<20)
@@ -543,7 +543,7 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 		}
 		lines = append(lines, left)
 		g.banner(red, lines...)
-		fmt.Fprintf(g.stderr, "beefcat: %s carrier=%d\n", ref.Code, ref.Carrier)
+		_, _ = fmt.Fprintf(g.stderr, "beefcat: %s carrier=%d\n", ref.Code, ref.Carrier)
 		code := exitRefused
 		if ref.Code == recv.RefusedUntrusted {
 			code = exitUntrusted
@@ -553,7 +553,7 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 		g.banner(yellow, "BEEFCAT REACHED NO VERDICT: THIS DATA IS NOT VERIFIED",
 			err.Error(),
 			"This is not a refusal: beefcat could not decide. "+left)
-		fmt.Fprintf(g.stderr, "beefcat: %s\n", verify.Error)
+		_, _ = fmt.Fprintf(g.stderr, "beefcat: %s\n", verify.Error)
 		return exitError, fmt.Sprintf("%s the reader could not decide", verify.Error)
 	}
 	el := time.Since(start)
@@ -587,7 +587,7 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 		if s.Replay {
 			replay = "every funding output new to your record, and now in it"
 		}
-		fmt.Fprintf(g.stderr, "beefcat: %s %d carrier(s), %d bytes in %s\n  sender      %s (%s)\n  stream      %x\n  postage     funding transaction %s, mined at height %d\n  headers     %s\n  retraction  %s\n  age         %s\n  replay      %s\n",
+		_, _ = fmt.Fprintf(g.stderr, "beefcat: %s %d carrier(s), %d bytes in %s\n  sender      %s (%s)\n  stream      %x\n  postage     funding transaction %s, mined at height %d\n  headers     %s\n  retraction  %s\n  age         %s\n  replay      %s\n",
 			verify.Verified, s.Carriers, s.Bytes, el.Round(time.Millisecond), who, pin, s.Stream, s.Tree, s.Height, g.cfg.Headers, retract, age, replay)
 	}
 	age, replay := "not-checked", "not-checked"

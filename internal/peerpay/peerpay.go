@@ -151,7 +151,7 @@ func Send(ctx context.Context, base string, w wallet.Interface, m Message) error
 		}
 		return fmt.Errorf("message box: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
 		return fmt.Errorf("message box: %w", err)
