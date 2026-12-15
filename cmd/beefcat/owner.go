@@ -176,6 +176,9 @@ func cmdStatus(ctx context.Context, g *global, args []string) error {
 	} else if len(pos) > 0 {
 		return usage("status takes no arguments")
 	}
+	if err := noLease(fs, "status"); err != nil {
+		return err
+	}
 	e, err := g.wallet()
 	if err != nil {
 		return err

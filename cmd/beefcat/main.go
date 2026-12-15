@@ -123,6 +123,22 @@ func (g *global) flagSet(name, help string) *flag.FlagSet {
 	return fs
 }
 
+// noLease refuses -take-lease and -host-id, set on the command line, on a
+// command that takes no lock on the home: there they would do nothing.
+// BEEFCAT_HOST_ID is a setting for every command and is not refused.
+func noLease(fs *flag.FlagSet, cmd string) error {
+	var set []string
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "take-lease" || f.Name == "host-id" {
+			set = append(set, "-"+f.Name)
+		}
+	})
+	if len(set) > 0 {
+		return usage("%s: %s takes no lock on the home; the lease flags are for init, fund, sweep, withdraw and sending", strings.Join(set, " and "), cmd)
+	}
+	return nil
+}
+
 func defaultHome() string {
 	if h := os.Getenv("BEEFCAT_HOME"); h != "" {
 		return h

@@ -120,6 +120,9 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 		return 0, err
 	}
 	if *listen != "" {
+		if err := noLease(fs, "receiving (-l)"); err != nil {
+			return 0, err
+		}
 		if len(pos) > 0 || *out != "" {
 			return 0, usage("-l takes no HOST PORT and no -o")
 		}
@@ -389,6 +392,9 @@ func cmdVerify(ctx context.Context, g *global, args []string) (int, error) {
 	fs.Var(&rf.maxAge, "max-age", "refuse a carrier whose postage is older than this. "+maxAgeUsage)
 	pos, err := g.parse(fs, args)
 	if err != nil {
+		return 0, err
+	}
+	if err := noLease(fs, "verify"); err != nil {
 		return 0, err
 	}
 	in := g.stdin
