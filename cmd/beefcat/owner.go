@@ -52,7 +52,7 @@ func (g *global) openHome() (*opened, error) {
 	if _, err := os.Stat(filepath.Join(g.home, "identity.json")); err != nil {
 		return nil, fmt.Errorf("no sender's home at %s: run `beefcat init`", g.home)
 	}
-	unlock, err := home.Lock(g.home)
+	unlock, err := home.Lock(g.home, g.lease)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func cmdInit(_ context.Context, g *global, args []string) error {
 	if err := os.MkdirAll(g.home, 0o700); err != nil {
 		return err
 	}
-	unlock, err := home.Lock(g.home)
+	unlock, err := home.Lock(g.home, g.lease)
 	if err != nil {
 		return err
 	}
