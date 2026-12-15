@@ -212,3 +212,11 @@ func writeAtomic(path string, data []byte) error {
 	}
 	return os.Rename(tmp.Name(), path)
 }
+
+// Lease is how Lock treats the home's lease: Take moves it to this host
+// (-take-lease), and HostID is this host's identity for it (-host-id,
+// BEEFCAT_HOST_ID), for a host with no lasting identity of its own.
+type Lease struct {
+	Take   bool
+	HostID string
+}

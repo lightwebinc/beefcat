@@ -93,6 +93,8 @@ type global struct {
 	home           string
 	cfg            home.Config
 	quiet          bool
+	// lease is -take-lease and -host-id: how the home's lease is taken
+	lease home.Lease
 	// set by the common flags, applied over the home's settings
 	fNetwork, fHeaders, fChain, fSettle, fRPC string
 }
@@ -115,6 +117,8 @@ func (g *global) flagSet(name, help string) *flag.FlagSet {
 	fs.StringVar(&g.fNetwork, "network", "", "main, test or regtest (default: the home's, else main)")
 	fs.StringVar(&g.fHeaders, "headers", "", "header source every proof is checked against: woc:main, woc:test, chaintracks:URL, bhs:URL, arcade:URL, or a URL serving /v1/root and /v1/tip (default: the home's, else woc:<network>)")
 	fs.StringVar(&g.fChain, "chain", "", "chain view for transactions, proofs and spends: woc:main, woc:test, asset:URL (default: the home's, else woc:<network>)")
+	fs.StringVar(&g.lease.HostID, "host-id", os.Getenv("BEEFCAT_HOST_ID"), "this host's identity for the home's lease, for a host with no lasting identity of its own (a container); keep it the same across restarts (BEEFCAT_HOST_ID)")
+	fs.BoolVar(&g.lease.Take, "take-lease", false, "move the home's lease to this host: once, after nothing on the host that holds it uses the home")
 	fs.BoolVar(&g.quiet, "q", false, "print nothing on success; refusals and errors are always printed")
 	return fs
 }

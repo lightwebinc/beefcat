@@ -108,6 +108,44 @@ The home is `~/.beefcat`, or `BEEFCAT_HOME`, or `-home DIR` on any
 command. `identity.json` in it is the private key: whoever holds it can
 send as you. Back it up, and keep it private.
 
+### One host at a time
+
+A home holds coin and the record of what it spent, so it is used from one
+host at a time; two hosts would each spend what the other already spent.
+`init`, `fund`, `sweep`, `withdraw` and sending take the home's lock (the
+file `lock`), which excludes another such command on the same host. A lock
+does not reach across hosts on a shared or synchronized file tree, so the
+first command that takes it also writes the file `lease`, naming this
+host, and the lease stays when the command ends. A command on another host
+is refused (exit 1) with the name of the host that holds the lease.
+
+To move a home to another host:
+
+1. Stop every command that uses it on the old host.
+2. Bring the files across (wait for the synchronized folder, or copy the
+   whole directory).
+3. Run the next command that takes the lock on the new host once with
+   `-take-lease`, for example `beefcat fund -take-lease -n 0`. Later
+   commands need no flag; `status` only reads and takes nothing.
+
+A host with no lasting identity of its own, above all a container (a new
+host name each time it is made), sets `-host-id ID` or `BEEFCAT_HOST_ID`
+to a value that stays the same across restarts and differs between
+instances. It is not kept in the home, which may move. A lease taken under
+a host id is that identity's alone, so the first run with a new or changed
+host id takes the lease with `-take-lease`.
+
+The lease is a record, not an arbiter: two hosts that start on a home with
+no lease in the same moment can both succeed, and on a tree that is copied
+rather than shared a host sees the other's lease only once it has been
+copied. The rules are bcommon's
+[`homelock`](https://github.com/lightwebinc/bcommon/blob/main/docs/configuration.md#home-lock-homelock).
+
+| What you see | Exit | Fix |
+| --- | --- | --- |
+| `the home is in use by another beefcat command: DIR` | 1 | Another command on this host holds the home; wait for it |
+| `homelock: the home DIR is leased to the host "NAME" ...` | 1 | The home is used from another host. If nothing there uses it any more, run one command with `-take-lease` |
+
 ### fund
 
 ```text
