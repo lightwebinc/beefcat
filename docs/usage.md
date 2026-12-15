@@ -131,9 +131,17 @@ To move a home to another host:
 A host with no lasting identity of its own, above all a container (a new
 host name each time it is made), sets `-host-id ID` or `BEEFCAT_HOST_ID`
 to a value that stays the same across restarts and differs between
-instances. It is not kept in the home, which may move. A lease taken under
+instances. It is not kept in the home, which may move: a `host_id` written
+into the home's `config.json` is ignored, not used. A lease taken under
 a host id is that identity's alone, so the first run with a new or changed
-host id takes the lease with `-take-lease`.
+host id takes the lease with `-take-lease`. Only the flag takes a lease;
+there is no variable for it. `-host-id` on the command line overrides
+`BEEFCAT_HOST_ID`.
+
+`status`, `verify` and receiving (`-l`) take no lock, and refuse
+`-take-lease` and `-host-id` (exit 2). A build for a system other than
+Unix has no lease: its lock is a lock file only, and the commands that
+take the home accept the two flags and ignore them there.
 
 The lease is a record, not an arbiter: two hosts that start on a home with
 no lease in the same moment can both succeed, and on a tree that is copied
