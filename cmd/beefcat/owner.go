@@ -482,7 +482,7 @@ func strandedCoins(ctx context.Context, sp interface {
 	return b.String()
 }
 
-const fundHelp = `usage: beefcat fund [-n N] [-txid TXID | -beef FILE|-]
+const fundHelp = `usage: beefcat fund [-n N] [-txid TXID | -beef FILE|- | -wallet URL -sats S]
        beefcat fund [-n N] -coinbase        (regtest only)
 
 Make sure the home has postage for N carriers (default 64, 256 MiB of
@@ -500,6 +500,13 @@ a payment from your own wallet to the fund address (beefcat status), then:
   -beef FILE   import that payment as the BEEF your wallet hands over
                (binary or hex; - is standard input), with no lookup
 
+or have your BRC-100 wallet pay it, with no address to copy:
+
+  -wallet URL -sats S
+               the wallet at URL (BSV Desktop: json+http://127.0.0.1:3321)
+               pays S satoshis to the fund address (it asks you to approve),
+               keeps its own change, and the payment is imported once mined
+
 A tree of N outputs costs N satoshis and the miner fee on about
 190 + 58*N bytes: 64 outputs, about 460 satoshis.
 
@@ -513,6 +520,8 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 	fs.StringVar(&g.fRPC, "rpc", "", "a node's JSON-RPC, for -coinbase")
 	n := fs.Int("n", 64, "how many carriers of postage the home should have")
 	txid := fs.String("txid", "", "import this mined payment to the fund address first")
+	walletURL := fs.String("wallet", "", "have the BRC-100 wallet at this URL pay -sats into the pool first (BSV Desktop: json+http://127.0.0.1:3321)")
+	walletSats := fs.Uint64("sats", 0, "with -wallet: satoshis the wallet pays into the pool")
 	beef := fs.String("beef", "", "import this payment's BEEF first: a file, or - for standard input")
 	coinbase := fs.Bool("coinbase", false, "coinbase: only on a regtest chain you run (development and tests); mine 101 blocks to the fund address first")
 	wait := fs.Duration("wait", 30*time.Minute, "how long to wait for the block that mines the tree")
@@ -527,8 +536,10 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 		return usage("fund takes no arguments")
 	case *n < 0:
 		return usage("-n must not be negative")
-	case (*txid != "" && *beef != "") || (*coinbase && (*txid != "" || *beef != "")):
-		return usage("-txid, -beef and -coinbase are exclusive")
+	case (*txid != "" && *beef != "") || (*coinbase && (*txid != "" || *beef != "")) || (*walletURL != "" && (*txid != "" || *beef != "" || *coinbase)):
+		return usage("-txid, -beef, -wallet and -coinbase are exclusive")
+	case (*walletURL != "") != (*walletSats != 0):
+		return usage("-wallet and -sats go together: the wallet pays -sats into the pool")
 	case *coinbase && g.cfg.Network != "regtest":
 		return usage("-coinbase mines coinbase (coinbase: only on a regtest chain you run, for development and tests); on network %s, import a payment with -txid or -beef", g.cfg.Network)
 	}
@@ -549,6 +560,10 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 	}
 	sg := h.e.Signer()
 	switch {
+	case *walletURL != "":
+		if err := g.fundFromWallet(ctx, e, h, *walletURL, *walletSats); err != nil {
+			return err
+		}
 	case *txid != "" || *beef != "":
 		fund, err := sg.FundScript()
 		if err != nil {

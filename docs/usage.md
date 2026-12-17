@@ -177,6 +177,7 @@ fund address from your own wallet, then import that payment:
 | --- | --- |
 | `-txid TXID` | import a mined payment, read from the chain view and checked against the header source |
 | `-beef FILE` | import a mined payment as the BEEF your wallet hands over, binary or hex, with no lookup; `-` is standard input |
+| `-wallet URL -sats S` | have a BRC-100 wallet pay S satoshis into the pool: its `createAction` pays the fund address (the wallet asks you to approve) and keeps its own change; beefcat imports the payment once mined. BSV Desktop: `json+http://127.0.0.1:3321`; a plain `http://` URL is the wallet wire. Loopback only |
 | `-coinbase` | mine coinbase to the fund address on a local chain. Coinbase: only on a regtest chain you run, for development and tests. It needs the node's JSON-RPC (`-rpc URL`, here or recorded by `init`) and an `asset:URL` chain view; `init -devchain` records both |
 
 `fund -n 0 -txid TXID` imports a payment and mints nothing.
@@ -230,11 +231,20 @@ the data before the sweep, or that does not use `-unspent`, still has it.
 
 ```text
 beefcat withdraw [-sats N] [-messagebox URL] -yes TO
-beefcat withdraw -redeliver TXID
+beefcat withdraw [-sats N] -wallet URL -yes
+beefcat withdraw -redeliver TXID [-wallet URL | -messagebox URL]
 ```
 
 Pays coin out of the home's pool. Without `-sats` it pays the pool's
-largest coin whole, less the miner fee. Funding outputs already minted are
+largest coin whole, less the miner fee. The fee is the network rate on
+the payment's size (100 satoshis per 1000 bytes: about 23 satoshis), and
+change of 20 satoshis or more comes back to the pool.
+
+With `-wallet URL` the payment goes back to a BRC-100 wallet (BSV
+Desktop: `json+http://127.0.0.1:3321`): a BRC-29 payment to the wallet's
+own identity key, handed to it at once by `internalizeAction`, with no
+message box. Taking a payment in spends nothing, so the wallet does not
+ask. Funding outputs already minted are
 postage, not coin, and are not withdrawn. Without `-yes` it prints what it
 would do and spends nothing. It waits up to `-wait` (default 30 minutes)
 for the block that mines the payment.
@@ -276,7 +286,7 @@ box that charges for delivery is refused, not paid.
 
 | Setting | Flag | Default on main and test | What it is |
 | --- | --- | --- | --- |
-| headers | `-headers` | `woc:<network>` | the header source every proof is checked against: `woc:main`, `woc:test`, `chaintracks:URL`, `bhs:URL` (a block-headers-service), `arcade:URL`, or a URL serving `/v1/root/<height>` and `/v1/tip` |
+| headers | `-headers` | `woc:<network>` | the header source every proof is checked against: `woc:main`, `woc:test`, `chaintracks:URL`, `bhs:URL` (a block-headers-service), `arcade:URL`, or a URL serving `/v1/root/<height>` and `/v1/tip`. A host that runs `bheaderd` uses it: `http://127.0.0.1:8090`, for the network that `bheaderd` follows |
 | chain | `-chain` | `woc:<network>` | the chain view, for importing a payment, waiting for a block, and `-unspent`: `woc:main`, `woc:test`, `asset:URL` (a node) |
 | settle | `-settle` | `arcade:<network>` | where funding trees and sweeps are broadcast: `arcade:main`, `arcade:test`, `arcade:URL`, `arc:URL`, `rpc:URL` |
 
