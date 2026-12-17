@@ -36,6 +36,10 @@ var openWallet = func(url string) (wallet.Interface, error) {
 	return jsonwallet.Open("beefcat", url, walletTimeout)
 }
 
+// importPayment reads a wallet's payment for the pool once mined. Tests
+// replace it.
+var importPayment = walletfund.ImportWith
+
 // walletIdentity is the identity key of the wallet at url, in hex.
 func walletIdentity(ctx context.Context, url string) (string, error) {
 	w, err := openWallet(url)
@@ -96,7 +100,13 @@ func (g *global) fundFromWallet(ctx context.Context, e *engine, h *opened, url s
 		return fmt.Errorf("%w; if it pays after all, find the payment in the wallet and import it once mined with: beefcat fund -n 0 -txid TXID", err)
 	}
 	g.say("the wallet paid %d sat in %s; waiting for the block that mines it", sats, p.Txid)
-	im, err := walletfund.Import(ctx, p, fund, e.hc, e.payer, e.chain)
+	// A wallet that paid from change of its own not yet mined is read from
+	// the chain view right after its block, and a view indexes a block some
+	// time after it is mined: bcommon asks a view that is behind again for
+	// five minutes, and each wait is said here.
+	im, err := importPayment(ctx, p, fund, e.hc, e.payer, e.chain, walletfund.Options{Notify: func(wait time.Duration, err error) {
+		g.say("the payment is mined and the chain view does not show it yet (%v); asking again in %s", err, wait.Round(time.Second))
+	}})
 	var pending *walletfund.PendingError
 	switch {
 	case errors.As(err, &pending):
