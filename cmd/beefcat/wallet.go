@@ -9,9 +9,11 @@ import (
 	"time"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/bwallet"
+	"github.com/lightwebinc/bcommon/guard"
 	"github.com/lightwebinc/bcommon/jsonwallet"
 )
 
@@ -61,7 +63,7 @@ func (g *global) internalize(ctx context.Context, n notice, beef []byte, path st
 	fail := func(err error) error {
 		g.banner(yellow, "THE PAYMENT IS MADE BUT THE WALLET DID NOT TAKE IT",
 			fmt.Sprintf("%d sat went to a key derived for %s, and the wallet at %s answered: %v", n.Satoshis, n.Recipient, n.Wallet, err),
-			"The wallet cannot see the payment until it takes it. Hand it over again with: beefcat withdraw -redeliver "+n.Txid,
+			"The wallet cannot see the payment until it takes it. Hand it over again with: beefcat withdraw -redeliver "+n.Txid+" -wallet "+n.Wallet,
 			"The notice is also in "+path+".")
 		return errors.New("withdraw: the wallet did not take the payment")
 	}
@@ -107,6 +109,32 @@ func (g *global) internalize(ctx context.Context, n notice, beef []byte, path st
 	return nil
 }
 
+// fundAfterMined waits for the wallet's payment beef, txid, to mine and
+// imports it from the chain view.
+func (g *global) fundAfterMined(ctx context.Context, e *engine, h *opened, beef []byte, txid string, fund *script.Script, later string) error {
+	_, tx, _, err := guard.ParseBEEF(beef, guard.DefaultBound)
+	if err != nil || tx == nil {
+		g.say("the wallet paid the pool in %s, but its transaction could not be read (%v); %s", txid, err, later)
+		return errors.New("fund: the wallet's payment is not in the pool yet")
+	}
+	g.say("the wallet paid in %s from coin of its own that has not mined; waiting for the block that mines it", txid)
+	if _, _, err := e.payer.Await(ctx, "pool payment", tx); err != nil {
+		g.say("the payment %s is not known to be mined (%v); %s", txid, err, later)
+		return errors.New("fund: the wallet's payment is not in the pool yet")
+	}
+	im, err := bwallet.ImportTxid(ctx, txid, fund, e.chain, e.hc)
+	if err != nil {
+		g.say("the payment %s mined, but was not taken (%v); %s", txid, err, later)
+		return g.importError(h.e, err)
+	}
+	added, err := h.e.Pool.Add(im.Outputs...)
+	if err != nil {
+		return err
+	}
+	g.say("imported %d output(s), %d sat, mined at height %d; pool %d output(s), %d sat", added, im.Sats, im.Height, h.e.Pool.Count(), h.e.Pool.Balance())
+	return nil
+}
+
 // fundFromWallet has the wallet at url pay sats to the home's fund script,
 // waits for the block that mines it, and puts it in the pool. A payment
 // the wallet made but that is not mined in time is not lost: it is printed
@@ -131,7 +159,10 @@ func (g *global) fundFromWallet(ctx context.Context, e *engine, h *opened, url s
 		Options: &wallet.CreateActionOptions{RandomizeOutputs: &no, AcceptDelayedBroadcast: &no},
 	}, "beefcat")
 	if err != nil {
-		return fmt.Errorf("the wallet did not pay the pool: %w", err)
+		// A wallet still waiting on its user's approval when the call gave
+		// up can approve and pay afterwards: the coin is then at the fund
+		// address, not lost.
+		return fmt.Errorf("the wallet did not answer with a payment (%w); if it pays after all, find the payment in the wallet and import it once mined with: beefcat fund -n 0 -txid TXID", err)
 	}
 	txid := res.Txid.String()
 	later := "import it once mined with: beefcat fund -n 0 -txid " + txid
@@ -140,6 +171,12 @@ func (g *global) fundFromWallet(ctx context.Context, e *engine, h *opened, url s
 		return errors.New("fund: the wallet's payment is not in the pool yet")
 	}
 	im, err := bwallet.ImportBEEF(ctx, res.Tx, fund, e.hc, bwallet.ImportOptions{})
+	if errors.Is(err, bwallet.ErrUnprovenParent) {
+		// A wallet often pays from its own change that has not mined: the
+		// payment is then two unmined hops from a proof. Wait for it to
+		// mine and read it from the chain view, as fund -txid does.
+		return g.fundAfterMined(ctx, e, h, res.Tx, txid, fund, later)
+	}
 	if err != nil {
 		g.say("the wallet paid the pool in %s, but its transaction was not taken (%v); %s", txid, err, later)
 		return g.importError(h.e, err)

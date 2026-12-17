@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -148,6 +149,30 @@ func TestWalletLeg(t *testing.T) {
 	// It can be handed over again, and -wallet takes no destination.
 	if code, _, e := cat(t, nil, "withdraw", "-home", r.home, "-redeliver", txid); code != 0 || len(w.taken) != 2 {
 		t.Fatalf("redeliver: %d, %d taken\n%s", code, len(w.taken), e)
+	}
+	if code, _, _ := cat(t, nil, "withdraw", "-home", r.home, "-redeliver", txid, "-wallet", url, "-messagebox", "https://box.example.com"); code != exitUsage || len(w.taken) != 2 {
+		t.Fatalf("redeliver to a wallet and a box: exit %d, %d taken", code, len(w.taken))
+	}
+	// On the JSON wire the derivation is the base64 strings the key was
+	// derived under, which a TypeScript wallet uses as they are.
+	var notice struct {
+		Prefix string `json:"derivationPrefix"`
+		Suffix string `json:"derivationSuffix"`
+	}
+	b, err := os.ReadFile(filepath.Join(r.home, "payments", txid+".json"))
+	if err != nil || json.Unmarshal(b, &notice) != nil {
+		t.Fatalf("notice: %v", err)
+	}
+	wire, err := json.Marshal(pay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent struct {
+		Prefix string `json:"derivationPrefix"`
+		Suffix string `json:"derivationSuffix"`
+	}
+	if err := json.Unmarshal(wire, &sent); err != nil || sent.Prefix != notice.Prefix || sent.Suffix != notice.Suffix || notice.Prefix == "" {
+		t.Fatalf("on the wire %s, derived under %q %q", wire, notice.Prefix, notice.Suffix)
 	}
 	if code, _, _ := cat(t, nil, "withdraw", "-home", r.home, "-wallet", url, "-yes", r.key); code != exitUsage {
 		t.Fatalf("-wallet with a destination: exit %d", code)

@@ -154,6 +154,9 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 				"It will never be mined, so its notice names a payment that is void, and nothing was sent to "+n.MessageBox+". The notice stays in "+path+".")
 			return errors.New("withdraw: the network refused that payment; its notice is not delivered")
 		}
+		if *walletURL != "" && *box != "" {
+			return usage("-redeliver goes to one place: -wallet or -messagebox, not both")
+		}
 		if *walletURL != "" {
 			n.Wallet, n.MessageBox = *walletURL, ""
 		}

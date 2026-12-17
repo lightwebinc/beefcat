@@ -100,7 +100,10 @@ let it pay instead, with no address to copy (it asks you to approve):
 $ beefcat fund -n 64 -wallet json+http://127.0.0.1:3321 -sats 2000
 ```
 
-and pay what is left back to it the same way:
+Each `fund -wallet` asks the wallet to pay again: if one times out
+waiting for the block, import its payment with `fund -n 64 -txid TXID`
+(the txid it printed) rather than run it again. Pay what is left back to
+the wallet the same way:
 `beefcat withdraw -wallet json+http://127.0.0.1:3321 -yes`.
 
 `fund` broadcasts one funding transaction and waits for the block that
