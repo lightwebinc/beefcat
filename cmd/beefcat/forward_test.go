@@ -2,12 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/beefcat/wire"
 )
@@ -142,5 +148,111 @@ func TestThousandBadCallers(t *testing.T) {
 	code, out, e := done()
 	if code != 0 || !bytes.Equal(out, data) {
 		t.Fatalf("exit %d, %d bytes\n%s", code, len(out), e[max(0, len(e)-2000):])
+	}
+}
+
+// One -to reader over a connection names the listener: a far end with no
+// identity, or another identity, is refused unless -any-listener, and then
+// the stream is not forward secret.
+func TestOneReaderNamesTheListener(t *testing.T) {
+	r := newRig(t, 6)
+	grace, gk := r.readerHome()
+	danny, _ := r.readerHome()
+	data := []byte("for grace\n")
+
+	// A listener with no identity: grace's stream through it.
+	p := freePort(t)
+	done := listenOnce(t, r, p, "-k", r.key, "-sealed-ok")
+	code, e := dial(t, data, "-home", r.home, "-to", gk, "127.0.0.1", p)
+	if code == 0 || !strings.Contains(e, "did not sign its greeting") || !strings.Contains(e, "-any-listener") {
+		t.Fatalf("unsigned far end: %d\n%s", code, e)
+	}
+	_, _, _ = done()
+	p = freePort(t)
+	done = listenOnce(t, r, p, "-k", r.key, "-sealed-ok")
+	code, e = dial(t, data, "-home", r.home, "-to", gk, "-any-listener", "127.0.0.1", p)
+	if code != 0 || !strings.Contains(e, "not forward secret") {
+		t.Fatalf("-any-listener: %d\n%s", code, e)
+	}
+	_, _, _ = done()
+
+	// Danny's listener: refused before anything is spent.
+	p = freePort(t)
+	done = listenOnce(t, r, p, "-k", r.key, "-home", danny)
+	code, e = dial(t, data, "-home", r.home, "-to", gk, "127.0.0.1", p)
+	if code == 0 || !strings.Contains(e, "a relay or another listener") {
+		t.Fatalf("another listener: %d\n%s", code, e)
+	}
+	_, _, _ = done()
+
+	// Grace's own listener: forward secret.
+	p = freePort(t)
+	done = listenOnce(t, r, p, "-k", r.key, "-home", grace)
+	if code, e := dial(t, data, "-home", r.home, "-to", gk, "127.0.0.1", p); code != 0 || !strings.Contains(e, "forward secret") {
+		t.Fatalf("grace: %d\n%s", code, e)
+	}
+	if code, out, e := done(); code != 0 || !bytes.Equal(out, data) {
+		t.Fatalf("grace: exit %d\n%s", code, e)
+	}
+}
+
+// flaky signs while ok is set, and otherwise fails, as a wallet gone away.
+type flaky struct {
+	*wallet.CompletedProtoWallet
+	ok *atomic.Bool
+}
+
+func (f flaky) CreateSignature(ctx context.Context, a wallet.CreateSignatureArgs, o string) (*wallet.CreateSignatureResult, error) {
+	if !f.ok.Load() {
+		return nil, errors.New("wallet gone")
+	}
+	return f.CompletedProtoWallet.CreateSignature(ctx, a, o)
+}
+
+// A listener whose wallet stops signing closes each connection rather
+// than greet unsigned; one whose wallet does not sign at all does not
+// open its port.
+func TestListenerNeverGreetsUnsigned(t *testing.T) {
+	r := newRig(t, 2)
+	k, _ := ec.NewPrivateKey()
+	pw, _ := wallet.NewCompletedProtoWallet(k)
+	var ok atomic.Bool
+	ok.Store(true)
+	old := openReaderWallet
+	openReaderWallet = func(string) (wallet.Interface, error) { return flaky{pw, &ok}, nil }
+	defer func() { openReaderWallet = old }()
+
+	p := freePort(t)
+	done := listenRx(t, r, p, "-k", r.key, "-wallet", "json+http://127.0.0.1:1")
+	c, g := raw(t, p)
+	_ = c.Close()
+	if !g.Signed {
+		t.Fatal("the first greeting is unsigned")
+	}
+	ok.Store(false)
+	for i := 0; i < 3; i++ {
+		c, err := net.Dial("tcp", "127.0.0.1:"+p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+		if g, err := wire.ReadGreeting(c); err == nil {
+			t.Fatalf("a greeting with the wallet gone: signed=%v", g.Signed)
+		}
+		_ = c.Close()
+	}
+	ok.Store(true)
+	data := []byte("after the outage\n")
+	if code, e := dial(t, data, "-home", r.home, "127.0.0.1", p); code != 0 {
+		t.Fatalf("send: %d\n%s", code, e)
+	}
+	if code, out, e := done(); code != 0 || !bytes.Equal(out, data) || !strings.Contains(e, "connection closed") {
+		t.Fatalf("exit %d\n%s", code, e)
+	}
+
+	ok.Store(false)
+	code, _, e := cat(t, nil, append(append([]string{"-l", "127.0.0.1:" + freePort(t)}, r.rx[:4]...), "-k", r.key, "-wallet", "json+http://127.0.0.1:1")...)
+	if code == 0 || !strings.Contains(e, "did not sign") {
+		t.Fatalf("a listener whose wallet signs nothing: %d\n%s", code, e)
 	}
 }

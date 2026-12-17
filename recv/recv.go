@@ -288,6 +288,12 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 	spent := map[string]bool{}
 	last := false
 	var key *seal.Key
+	// The stream key is zeroed when the stream ends (best effort).
+	defer func() {
+		if key != nil {
+			key.Forget()
+		}
+	}()
 	var zero, firstChallenge [32]byte
 	// A verdict is given only once everything accepted before it is
 	// recorded and written, so what it says was written, was.

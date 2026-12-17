@@ -183,7 +183,11 @@ func (s *Sender) Stream(ctx context.Context, r io.Reader, w io.Writer) (Stats, e
 				if seq == 0 {
 					payload = sk.Block.Append(payload)
 				}
-				payload = sk.Seal(payload, seq, data)
+				var err error
+				if payload, err = sk.Seal(payload, seq, data); err != nil {
+					fail(err)
+					return false
+				}
 			}
 			seq++
 			it := item{frame: make(chan signed, 1)}

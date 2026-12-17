@@ -62,7 +62,8 @@ func TestSealAndOpen(t *testing.T) {
 	}
 	// The block survives its own encoding.
 	enc := k.Block.Append(nil)
-	b, rest, err := wire.ParseSealBlock(append(enc, k.Seal(nil, 0, []byte("dose 1.8"))...))
+	c0, _ := k.Seal(nil, 0, []byte("dose 1.8"))
+	b, rest, err := wire.ParseSealBlock(append(enc, c0...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +77,7 @@ func TestSealAndOpen(t *testing.T) {
 		}
 		// Each carrier is its own segment: a ciphertext moved to another
 		// position does not open.
-		c1 := k.Seal(nil, 1, []byte("second"))
+		c1, _ := k.Seal(nil, 1, []byte("second"))
 		if _, err := got.Open(2, c1); !errors.Is(err, ErrOpen) {
 			t.Fatalf("a segment opened at another position: %v", err)
 		}
@@ -84,7 +85,8 @@ func TestSealAndOpen(t *testing.T) {
 			t.Fatalf("%q %v", p, err)
 		}
 		// The empty last carrier of a stream sent line by line.
-		if p, err := got.Open(9, k.Seal(nil, 9, nil)); err != nil || len(p) != 0 {
+		c9, _ := k.Seal(nil, 9, nil)
+		if p, err := got.Open(9, c9); err != nil || len(p) != 0 {
 			t.Fatalf("%q %v", p, err)
 		}
 	}

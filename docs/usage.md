@@ -35,7 +35,8 @@ are always printed.
 | `-chunk SIZE` | `4M` | data per carrier, at most 4M; bytes, or with `K` or `M` |
 | `-lines` | off | one carrier per line of input, sent as each line arrives |
 | `-to KEY` | none | seal the data to a reader's identity key; repeat, or separate several with commas, up to 16 |
-| `-listener KEY` | none | the far end's identity key: refuse a far end whose greeting this key did not sign |
+| `-listener KEY` | the one `-to` key | the far end's identity key: refuse a far end whose greeting this key did not sign |
+| `-any-listener` | off | with one `-to` key, take a far end that is not that reader (no identity, or another key); the stream is then not forward secret |
 | `-w DURATION` | `2m` | how long to wait for the far end to take a write, and for its verdict |
 | `-max-age N` | no limit | spend only postage mined no more than N blocks below the header source's tip; a duration such as `24h` is taken at ten minutes a block |
 
@@ -71,6 +72,11 @@ only sealed streams, and a sender adopts the far end's `-max-age` when it
 is stricter than its own. A stream written with `-o` answers no
 challenge: it is a recording.
 
+**Forward secrecy covers only a stream sent live to a listener you know
+by its identity key.** A recording (`-o`), any reader other than the
+listener, and a send with `-any-listener` are wrapped to identity keys:
+whoever later holds that reader's identity key opens them.
+
 A listener with an identity (its home's, or `-wallet`) signs its
 greeting and offers a one-time key made for that connection. A stream
 sealed to that listener (`-to` its key) is wrapped to the one-time key in
@@ -80,10 +86,20 @@ listener's identity key (forward secrecy). Other readers named with `-to`,
 and every stream written with `-o`, are wrapped to identity keys. The
 listener's report says which kind it opened.
 
-`-listener KEY` names the far end: a greeting not signed by that key is
-refused before anything is spent, so a relay cannot pass a listener's
-challenge through to you. A signed greeting changed on the path is refused
-whether or not you named the listener.
+`-listener KEY` names the far end, and a send with exactly one `-to` key
+names that reader as the far end: a greeting not signed by that key,
+unsigned or signed by another, is refused before anything is spent, so a
+relay cannot pass a listener's challenge through to you and cannot
+downgrade the stream to one without forward secrecy. `-any-listener`
+lifts that for one `-to` key, for a far end that is not the reader. A
+signed greeting changed on the path is refused whatever was named.
+
+A listener with an identity never greets unsigned: when its wallet does
+not sign (10 seconds), it closes that connection and keeps listening. It
+asks for one signature before its port opens; a BRC-100 wallet asks once
+to grant the protocol "beefcat greeting" to beefcat, and after that signs
+each greeting without asking (BSV Desktop 3.3.1: about a quarter of a
+second).
 
 The sender waits for the far end's one-line verdict and exits with it: 0
 verified, 3 refused, 4 refused because the far end pinned another sender

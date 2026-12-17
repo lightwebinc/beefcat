@@ -27,7 +27,8 @@ func TestOneTimeWrap(t *testing.T) {
 	if !k.Block.HasOneTime || len(k.Block.Wraps) != 2 {
 		t.Fatalf("block %+v", k.Block)
 	}
-	enc := append(k.Block.Append(nil), k.Seal(nil, 0, []byte("secret"))...)
+	c0, _ := k.Seal(nil, 0, []byte("secret"))
+	enc := append(k.Block.Append(nil), c0...)
 	b, ct, err := wire.ParseSealBlock(enc)
 	if err != nil || !b.HasOneTime || b.OneTime != k.Block.OneTime {
 		t.Fatalf("%+v %v", b, err)

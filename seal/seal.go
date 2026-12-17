@@ -32,8 +32,6 @@ package seal
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -71,7 +69,7 @@ type Key struct {
 	Block wire.SealBlock
 	// OneTime reports a key opened from a one-time wrap.
 	OneTime bool
-	aead    cipher.AEAD
+	k       [32]byte
 }
 
 // Live names the listener of a live stream and the one-time key its signed
@@ -98,17 +96,14 @@ func oneTimeWrapKey(shared *ec.PublicKey, senderOT, listenerOT, sender [33]byte,
 func keyID(stream [16]byte) string { return hex.EncodeToString(stream[:]) }
 
 func newKey(k [32]byte, b wire.SealBlock) (*Key, error) {
-	sym := keyed.SymmetricKey(k)
-	blk, err := aes.NewCipher(sym[:])
-	if err != nil {
+	if err := keyed.CheckScalar(k); err != nil {
 		return nil, err
 	}
-	aead, err := cipher.NewGCMWithNonceSize(blk, keyed.SegmentIVLen)
-	if err != nil {
-		return nil, err
-	}
-	return &Key{Block: b, aead: aead}, nil
+	return &Key{Block: b, k: k}, nil
 }
+
+// Forget zeroes the stream key, best effort: Go may have copied it.
+func (k *Key) Forget() { clear(k.k[:]) }
 
 // New samples a stream's content key and wraps it for each reader, through
 // the sender's wallet. With live, the listener (one of readers) gets a
@@ -176,7 +171,18 @@ func oneTimeWrap(k [32]byte, sender [33]byte, stream [16]byte, listener *ec.Publ
 	if _, err := rand.Read(iv[:]); err != nil {
 		return nil, otPub, err
 	}
+	defer Zero(ot)
 	return oneTimeWrapWith(k, sender, stream, listener, ot, iv)
+}
+
+// Zero overwrites a private key's scalar, best effort: the words of its
+// big.Int are cleared in place, and Go may have copied them before. A
+// one-time key is zeroed when its stream ends.
+func Zero(p *ec.PrivateKey) {
+	if p != nil && p.D != nil {
+		clear(p.D.Bits())
+		p.D.SetInt64(0)
+	}
 }
 
 // oneTimeWrapWith is oneTimeWrap with the sender's one-time key and the IV
@@ -191,6 +197,7 @@ func oneTimeWrapWith(k [32]byte, sender [33]byte, stream [16]byte, listener *ec.
 	var lis [33]byte
 	copy(lis[:], listener.Compressed())
 	wk := oneTimeWrapKey(shared, otPub, lis, sender, stream)
+	defer clear(wk[:])
 	wrap, err := keyed.SymmetricSeal(wk[:], iv, k[:])
 	if err != nil {
 		return nil, otPub, err
@@ -220,6 +227,7 @@ func OpenOneTime(listener *ec.PrivateKey, sender [33]byte, stream [16]byte, b wi
 	var lis [33]byte
 	copy(lis[:], listener.PubKey().Compressed())
 	wk := oneTimeWrapKey(shared, b.OneTime, lis, sender, stream)
+	defer clear(wk[:])
 	for _, wrap := range b.Wraps {
 		pt, err := keyed.SymmetricOpen(wk[:], wrap)
 		if err != nil {
@@ -288,15 +296,13 @@ func unreached(err error) bool {
 }
 
 // Seal appends carrier seq's ciphertext of plaintext to dst.
-func (k *Key) Seal(dst []byte, seq uint64, plaintext []byte) []byte {
-	iv := keyed.SegmentIV(k.Block.Salt, seq)
-	return k.aead.Seal(dst, iv[:], plaintext, nil)
+func (k *Key) Seal(dst []byte, seq uint64, plaintext []byte) ([]byte, error) {
+	return keyed.AppendSegmentAt(dst, k.k, k.Block.Salt, seq, plaintext)
 }
 
 // Open returns carrier seq's plaintext, or ErrOpen.
 func (k *Key) Open(seq uint64, ciphertext []byte) ([]byte, error) {
-	iv := keyed.SegmentIV(k.Block.Salt, seq)
-	p, err := k.aead.Open(nil, iv[:], ciphertext, nil)
+	p, err := keyed.OpenSegmentAt(k.k, k.Block.Salt, seq, ciphertext)
 	if err != nil {
 		return nil, ErrOpen
 	}

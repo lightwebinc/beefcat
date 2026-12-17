@@ -127,7 +127,8 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	recorded := fs.Bool("recorded", false, "receive: also take a stream made ahead of time (beefcat -o), which answers no challenge")
 	sealedOnly := fs.Bool("sealed", false, "receive: take only sealed streams, and tell senders so")
 	var to, listener keyList
-	fs.Var(&listener, "listener", "send: the far end's identity key (66 hex characters); refuse a far end whose greeting this key did not sign, so a relay cannot pass its challenge through")
+	fs.Var(&listener, "listener", "send: the far end's identity key (66 hex characters); refuse a far end whose greeting this key did not sign, so a relay cannot pass its challenge through. One -to key is taken as the listener unless -any-listener")
+	anyListener := fs.Bool("any-listener", false, "send: with one -to key, take a far end that is not that reader: one with no identity (an unsigned greeting) or another key; the stream is then not forward secret")
 	fs.Var(&to, "to", "send: seal the stream to this reader's identity key (66 hex characters); repeat or separate with commas, up to 16")
 	out := fs.String("o", "", "send: write the stream to FILE (- is standard output) instead of a connection")
 	chunk := fs.String("chunk", "4M", "send: data per carrier, at most 4M (bytes, or with K or M)")
@@ -158,6 +159,9 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	if len(listener) > 1 {
 		return 0, usage("-listener names one key")
 	}
+	if *anyListener && len(listener) > 0 {
+		return 0, usage("-any-listener and -listener contradict each other")
+	}
 	if rf.any() {
 		return 0, usage("-k, -unspent, -save, -min-conf, -seen, -sealed-ok and -wallet are for receiving (-l, or beefcat verify)")
 	}
@@ -173,8 +177,12 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 		return g.sendTo(ctx, "", *out, size, *lines, *wait, uint32(rf.maxAge), to, nil)
 	case *out == "" && len(pos) == 2:
 		var lk *[33]byte
-		if len(listener) == 1 {
+		switch {
+		case len(listener) == 1:
 			lk = &listener[0]
+		case len(to) == 1 && !*anyListener:
+			// One reader over a connection names the listener.
+			lk = &to[0]
 		}
 		return g.sendTo(ctx, net.JoinHostPort(pos[0], pos[1]), "", size, *lines, *wait, uint32(rf.maxAge), to, lk)
 	}
@@ -197,10 +205,10 @@ func greetedBy(greet wire.Greeting, listener *[33]byte, to keyList) (*seal.Live,
 	}
 	if listener != nil {
 		if !greet.Signed {
-			return nil, fmt.Errorf("%w: you named the listener %x and the far end did not sign its greeting: it is not that listener, or a relay is between you. Nothing was sent", errRelay, *listener)
+			return nil, fmt.Errorf("%w: you named the listener %x (with -listener, or as the one -to reader) and the far end did not sign its greeting: it is not that listener, or a relay is between you. A far end with no identity takes the stream with -any-listener, not forward secret. Nothing was sent", errRelay, *listener)
 		}
 		if greet.Identity != *listener {
-			return nil, fmt.Errorf("%w: you named the listener %x and the greeting is signed by %x: a relay or another listener. Nothing was sent", errRelay, *listener, greet.Identity)
+			return nil, fmt.Errorf("%w: you named the listener %x (with -listener, or as the one -to reader) and the greeting is signed by %x: a relay or another listener. To send through another listener, use -any-listener. Nothing was sent", errRelay, *listener, greet.Identity)
 		}
 	}
 	if !greet.Signed || !slices.Contains(to, greet.Identity) {
@@ -458,6 +466,16 @@ func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle tim
 	if err := rd.src.usable(ctx); err != nil {
 		return 0, err
 	}
+	// So is the identity that signs greetings. A BRC-100 wallet asks once
+	// to grant the protocol "beefcat greeting"; that prompt is answered
+	// here, before anyone connects, and not by a caller's timeout.
+	if rd.signer != nil {
+		_, ot, err := rd.signGreetingWithin(ctx, wire.Greeting{}, openTimeout)
+		if err != nil {
+			return 0, fmt.Errorf("the identity that signs this listener's greetings did not sign (allow the protocol \"beefcat greeting\" in the wallet): %w", err)
+		}
+		seal.Zero(ot)
+	}
 	g.say("listening on %s; proofs are checked against %s", ln.Addr(), rd.src)
 	for {
 		conn, err := ln.Accept()
@@ -491,14 +509,21 @@ func (g *global) serve(ctx context.Context, conn net.Conn, rd *reader, idle time
 	// A listener with an identity signs its greeting and offers a
 	// one-time key for this connection only: a stream sealed to it opens
 	// with that key, which is dropped when the connection ends.
+	// A listener that has an identity never greets unsigned: a wallet
+	// that fails to sign closes the connection, so an outage cannot
+	// downgrade a stream to one without forward secrecy.
 	rd.opts.OneTime = nil
-	defer func() { rd.opts.OneTime = nil }()
+	defer func() {
+		seal.Zero(rd.opts.OneTime)
+		rd.opts.OneTime = nil
+	}()
 	if rd.signer != nil {
-		if signed, ot, err := rd.signGreeting(ctx, greet); err != nil {
-			g.say("signing the greeting: %v; greeting unsigned (no forward secrecy on this connection)", err)
-		} else {
-			greet, rd.opts.OneTime = signed, ot
+		signed, ot, err := rd.signGreeting(ctx, greet)
+		if err != nil {
+			g.say("signing the greeting for %s: %v; connection closed", conn.RemoteAddr(), err)
+			return exitError, false
 		}
+		greet, rd.opts.OneTime = signed, ot
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if _, err := conn.Write(greet.Append(nil)); err != nil {
@@ -521,8 +546,21 @@ func (g *global) serve(ctx context.Context, conn net.Conn, rd *reader, idle time
 
 // signGreeting signs greet with the reader's identity and a one-time key
 // made for this connection.
+//
+// Signing happens before the caller has proven anything, and the listener
+// serves one connection at a time, so each signature is bounded by
+// greetTimeout: a slow or absent wallet costs a caller at most that.
 func (rd *reader) signGreeting(ctx context.Context, greet wire.Greeting) (wire.Greeting, *ec.PrivateKey, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	return rd.signGreetingWithin(ctx, greet, greetTimeout)
+}
+
+// greetTimeout bounds one greeting's signature. A BRC-100 wallet that has
+// granted the protocol signs in about a quarter of a second (BSV Desktop
+// 3.3.1, lab 2026-12-17).
+const greetTimeout = 10 * time.Second
+
+func (rd *reader) signGreetingWithin(ctx context.Context, greet wire.Greeting, d time.Duration) (wire.Greeting, *ec.PrivateKey, error) {
+	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	w, err := rd.signer(ctx)
 	if err != nil {
@@ -534,6 +572,7 @@ func (rd *reader) signGreeting(ctx context.Context, greet wire.Greeting) (wire.G
 	}
 	signed, err := wire.SignGreeting(ctx, w, "beefcat", greet, ot.PubKey())
 	if err != nil {
+		seal.Zero(ot)
 		return greet, nil, err
 	}
 	return signed, ot, nil
