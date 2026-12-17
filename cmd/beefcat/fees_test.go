@@ -68,7 +68,7 @@ func TestWithdrawKeepsChange(t *testing.T) {
 		t.Fatalf("whole coin: %d outputs, fee %d, want 1 and %d", len(tx.Outputs), 150-tx.TotalOutputSatoshis(), whole)
 	}
 	// The smallest coin a payment of 40 is taken from (need) still pays it.
-	fee, dest = coin(t, 40+withChange)
+	fee, dest = coin(t, 40+whole)
 	if _, err := mint.Payment(context.Background(), dest, 40, fee, dest, fees); err != nil {
 		t.Fatalf("a coin of exactly the need: %v", err)
 	}

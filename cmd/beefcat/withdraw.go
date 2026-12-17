@@ -221,11 +221,13 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 	// The amount: what was asked, or the largest spendable coin less the fee.
 	// A payment is one P2PKH input and a P2PKH output, with change when
 	// there is any; the sizes carry the fee loop's two bytes per input.
-	withChange, whole, err := paymentFees()
+	_, whole, err := paymentFees()
 	if err != nil {
 		return err
 	}
-	pay, need := *sats, *sats+withChange
+	// A coin of the payment and the whole fee pays it: what is left over
+	// is under the dust and goes to the fee, so no change is made.
+	pay, need := *sats, *sats+whole
 	if pay == 0 {
 		if largest <= whole {
 			return fmt.Errorf("the pool holds no coin larger than the %d sat fee (pool: %d output(s), %d sat)", whole, h.e.Pool.Count(), h.e.Pool.Balance())
@@ -233,7 +235,7 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 		pay, need = largest-whole, largest
 	}
 	if need > largest {
-		return fmt.Errorf("the pool's largest coin is %d sat; %d sat and the %d sat fee do not fit in it", largest, pay, withChange)
+		return fmt.Errorf("the pool's largest coin is %d sat; %d sat and the %d sat fee do not fit in it", largest, pay, whole)
 	}
 	how := "a plain payment"
 	if n.Recipient != "" {
