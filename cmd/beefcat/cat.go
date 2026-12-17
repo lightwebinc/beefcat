@@ -11,15 +11,20 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/termsafe"
 	"github.com/lightwebinc/bcommon/verify"
 
 	"github.com/lightwebinc/beefcat/internal/seen"
 	"github.com/lightwebinc/beefcat/recv"
+	"github.com/lightwebinc/beefcat/seal"
 	"github.com/lightwebinc/beefcat/send"
 	"github.com/lightwebinc/beefcat/wire"
 )
@@ -121,7 +126,8 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	once := fs.Bool("once", false, "receive: take one connection and exit with its verdict, whatever it is")
 	recorded := fs.Bool("recorded", false, "receive: also take a stream made ahead of time (beefcat -o), which answers no challenge")
 	sealedOnly := fs.Bool("sealed", false, "receive: take only sealed streams, and tell senders so")
-	var to keyList
+	var to, listener keyList
+	fs.Var(&listener, "listener", "send: the far end's identity key (66 hex characters); refuse a far end whose greeting this key did not sign, so a relay cannot pass its challenge through")
 	fs.Var(&to, "to", "send: seal the stream to this reader's identity key (66 hex characters); repeat or separate with commas, up to 16")
 	out := fs.String("o", "", "send: write the stream to FILE (- is standard output) instead of a connection")
 	chunk := fs.String("chunk", "4M", "send: data per carrier, at most 4M (bytes, or with K or M)")
@@ -138,8 +144,8 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 		if len(pos) > 0 || *out != "" {
 			return 0, usage("-l takes no HOST PORT and no -o")
 		}
-		if len(to) > 0 {
-			return 0, usage("-to is for sending")
+		if len(to) > 0 || len(listener) > 0 {
+			return 0, usage("-to and -listener are for sending")
 		}
 		return g.listen(ctx, *listen, rf, *wait, listenOpts{once: *once, recorded: *recorded, sealedOnly: *sealedOnly})
 	}
@@ -148,6 +154,9 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	}
 	if len(to) > wire.MaxReaders {
 		return 0, usage("-to: %d readers, at most %d", len(to), wire.MaxReaders)
+	}
+	if len(listener) > 1 {
+		return 0, usage("-listener names one key")
 	}
 	if rf.any() {
 		return 0, usage("-k, -unspent, -save, -min-conf, -seen, -sealed-ok and -wallet are for receiving (-l, or beefcat verify)")
@@ -158,16 +167,55 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	}
 	switch {
 	case *out != "" && len(pos) == 0:
-		return g.sendTo(ctx, "", *out, size, *lines, *wait, uint32(rf.maxAge), to)
+		if len(listener) > 0 {
+			return 0, usage("-listener is for sending to a listener, not to a file")
+		}
+		return g.sendTo(ctx, "", *out, size, *lines, *wait, uint32(rf.maxAge), to, nil)
 	case *out == "" && len(pos) == 2:
-		return g.sendTo(ctx, net.JoinHostPort(pos[0], pos[1]), "", size, *lines, *wait, uint32(rf.maxAge), to)
+		var lk *[33]byte
+		if len(listener) == 1 {
+			lk = &listener[0]
+		}
+		return g.sendTo(ctx, net.JoinHostPort(pos[0], pos[1]), "", size, *lines, *wait, uint32(rf.maxAge), to, lk)
 	}
 	return 0, usage("beefcat HOST PORT, beefcat -o FILE, or beefcat -l PORT (beefcat help)")
 }
 
+// errRelay is a greeting a sender refuses: signed badly, or not signed by
+// the listener it named.
+var errRelay = errors.New("refused the far end")
+
+// greetedBy checks a listener's greeting against the listener the sender
+// named (-listener), and returns the one-time wrap to make: for a signed
+// greeting from one of the readers. A signed greeting that does not
+// verify is refused whatever was named: it was changed on the path.
+func greetedBy(greet wire.Greeting, listener *[33]byte, to keyList) (*seal.Live, error) {
+	if greet.Signed {
+		if err := greet.Verify(); err != nil {
+			return nil, fmt.Errorf("%w: %v. Nothing was sent", errRelay, err)
+		}
+	}
+	if listener != nil {
+		if !greet.Signed {
+			return nil, fmt.Errorf("%w: you named the listener %x and the far end did not sign its greeting: it is not that listener, or a relay is between you. Nothing was sent", errRelay, *listener)
+		}
+		if greet.Identity != *listener {
+			return nil, fmt.Errorf("%w: you named the listener %x and the greeting is signed by %x: a relay or another listener. Nothing was sent", errRelay, *listener, greet.Identity)
+		}
+	}
+	if !greet.Signed || !slices.Contains(to, greet.Identity) {
+		return nil, nil
+	}
+	ot, err := ec.PublicKeyFromBytes(greet.OneTime[:])
+	if err != nil {
+		return nil, fmt.Errorf("%w: one-time key: %v", errRelay, err)
+	}
+	return &seal.Live{Listener: greet.Identity, OneTime: ot}, nil
+}
+
 // sendTo sends standard input to addr, or to the file out. With maxAge it
 // spends only postage mined no more than that many blocks below the tip.
-func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines bool, wait time.Duration, maxAge uint32, to keyList) (int, error) {
+func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines bool, wait time.Duration, maxAge uint32, to keyList, listener *[33]byte) (int, error) {
 	h, err := g.openHome()
 	if err != nil {
 		return 0, err
@@ -177,6 +225,7 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 	// and its limits, which are met here before anything is spent.
 	var conn *net.TCPConn
 	var greet wire.Greeting
+	var live *seal.Live
 	if addr != "" {
 		d := net.Dialer{Timeout: 30 * time.Second}
 		c, err := d.DialContext(ctx, "tcp", addr)
@@ -192,6 +241,17 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 			return 0, err
 		}
 		_ = conn.SetReadDeadline(time.Time{})
+		if live, err = greetedBy(greet, listener, to); err != nil {
+			return 0, err
+		}
+		switch {
+		case live != nil:
+			g.say("the far end signed its greeting as %x: the stream is sealed to it with a one-time key (forward secret)", greet.Identity)
+		case len(to) > 0 && greet.Signed:
+			g.say("the far end signed its greeting as %x, which is not one of -to: no reader gets a one-time key", greet.Identity)
+		case len(to) > 0:
+			g.say("the far end did not sign its greeting: the stream is sealed to identity keys only (not forward secret)")
+		}
 		if greet.SealedOnly && len(to) == 0 {
 			return 0, fmt.Errorf("the far end takes only sealed streams: seal this one to its identity key with -to KEY. Nothing was sent")
 		}
@@ -272,7 +332,7 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 	}
 	sg := h.e.Signer()
 	s := &send.Sender{Wallet: sg, Originator: sg.Originator, State: h.st, Chunk: chunk, Lines: lines, MinHeight: minHeight,
-		Challenge: greet.Challenge, Readers: to}
+		Challenge: greet.Challenge, Readers: to, Live: live}
 	copy(s.Identity[:], sg.IdentityKey().Compressed())
 	start := time.Now()
 	st, err := s.Stream(sctx, g.stdin, w)
@@ -428,6 +488,18 @@ func (g *global) serve(ctx context.Context, conn net.Conn, rd *reader, idle time
 		return exitError, false
 	}
 	rd.opts.Challenge = greet.Challenge
+	// A listener with an identity signs its greeting and offers a
+	// one-time key for this connection only: a stream sealed to it opens
+	// with that key, which is dropped when the connection ends.
+	rd.opts.OneTime = nil
+	defer func() { rd.opts.OneTime = nil }()
+	if rd.signer != nil {
+		if signed, ot, err := rd.signGreeting(ctx, greet); err != nil {
+			g.say("signing the greeting: %v; greeting unsigned (no forward secrecy on this connection)", err)
+		} else {
+			greet, rd.opts.OneTime = signed, ot
+		}
+	}
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if _, err := conn.Write(greet.Append(nil)); err != nil {
 		g.say("greeting %s: %v", conn.RemoteAddr(), err)
@@ -445,6 +517,26 @@ func (g *global) serve(ctx context.Context, conn net.Conn, rd *reader, idle time
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	_, _ = io.Copy(io.Discard, conn)
 	return code, rd.wrote
+}
+
+// signGreeting signs greet with the reader's identity and a one-time key
+// made for this connection.
+func (rd *reader) signGreeting(ctx context.Context, greet wire.Greeting) (wire.Greeting, *ec.PrivateKey, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	w, err := rd.signer(ctx)
+	if err != nil {
+		return greet, nil, err
+	}
+	ot, err := ec.NewPrivateKey()
+	if err != nil {
+		return greet, nil, err
+	}
+	signed, err := wire.SignGreeting(ctx, w, "beefcat", greet, ot.PubKey())
+	if err != nil {
+		return greet, nil, err
+	}
+	return signed, ot, nil
 }
 
 // idleReader fails a read the far end leaves silent for too long.
@@ -509,6 +601,9 @@ type reader struct {
 	seen *seen.Log
 	// wrote is set once a run has written data to standard output.
 	wrote bool
+	// signer, when set, signs a listener's greetings: the reader's
+	// identity, so a sender can seal to this connection's one-time key.
+	signer func(ctx context.Context) (wallet.Interface, error)
 }
 
 // seenLog is a seen-output file as a reader's record.
@@ -551,6 +646,7 @@ func (g *global) reader(ctx context.Context, rf recvFlags) (*reader, error) {
 	}
 	if !rf.sealedOK {
 		rd.opts.Opener = g.opener(rf.wallet)
+		rd.signer = g.greetingSigner(rf.wallet)
 	}
 	if rf.unspent {
 		chain, err := g.chain(hc)
@@ -691,8 +787,10 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 		}
 		sealed := "no: anyone on the path could read it"
 		switch {
+		case s.Opened && s.OneTime:
+			sealed = fmt.Sprintf("to %d reader(s), opened with this connection's one-time key: forward secret, nothing kept opens it again", s.Readers)
 		case s.Opened:
-			sealed = fmt.Sprintf("to %d reader(s), opened with your key", s.Readers)
+			sealed = fmt.Sprintf("to %d reader(s), opened with your key (not forward secret: your identity key opens it again)", s.Readers)
 		case s.Sealed:
 			sealed = fmt.Sprintf("to %d reader(s), not opened (-sealed-ok): nothing was written", s.Readers)
 		}

@@ -60,11 +60,19 @@ associated data:
 
 | Item | Value |
 | --- | --- |
-| Seal block | salt (4 bytes), commitment (32), reader count (1, from 1 to 16), then one 80-byte wrap per reader |
+| Seal block | salt (4 bytes), commitment (32), flags (1: bit 0, a one-time wrap is present), with bit 0 the sender's one-time key (33, compressed), reader count (1, from 1 to 16), then one 80-byte wrap per reader |
 | Stream key | a random key; salt and commitment as BRC-369 defines them (`keyed.SampleSalt`, `keyed.Commitment`) |
 | Segment key and IV | BRC-369 `SymmetricKey`, and `SegmentIV(salt, seq)` with the carrier's sequence |
 | Wrap | the stream key encrypted by the sender's wallet (BRC-2) to the reader: BRC-43 protocol `beefcat seal`, security level 2, key id the stream id in lowercase hex, counterparty the reader's identity key |
 | Ciphertext | 16 to 4,194,320 bytes per carrier |
+
+A one-time wrap is the stream key encrypted (BRC-2's symmetric form:
+AES-256-GCM, a 32-byte random IV, IV || ciphertext || tag) under SHA-256
+of the 24 bytes `beefcat one-time wrap v1`, the ECDH point of the
+sender's and the listener's one-time keys (33, compressed), the sender's
+one-time key (33), the listener's one-time key (33), the sender's identity
+key (33) and the stream id (16). It replaces the listener's identity wrap
+(`seal/testdata/onetime-v1.json`).
 
 A reader opens the one wrap made to it, checks the stream key against the
 commitment, and opens each carrier by its sequence, so a carrier moved to
@@ -72,15 +80,20 @@ another place, or into another stream, does not open.
 
 ## The greeting
 
-Over TCP the listener speaks first: 46 bytes, integers big-endian.
+Over TCP the listener speaks first: 46 bytes, or signed 113 plus the
+signature, integers big-endian.
 
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 8 | magic `BCATHELO` |
-| 8 | 1 | version, `1` |
-| 9 | 1 | flags: bit 0, the listener takes only sealed streams; the others zero |
+| 8 | 1 | version, `2` |
+| 9 | 1 | flags: bit 0, the listener takes only sealed streams; bit 1, signed; the others zero |
 | 10 | 32 | challenge, random per connection |
 | 42 | 4 | the oldest postage the listener takes, in blocks; 0 for no limit |
+| 46 | 33 | signed: the listener's identity key, compressed |
+| 79 | 33 | signed: the listener's one-time key for this connection, compressed |
+| 112 | 1 | signed: the signature's length, 8 to 72 |
+| 113 | | signed: DER ECDSA signature over SHA-256 of bytes 0 to 111, by the identity's key under BRC-43 protocol `beefcat greeting`, security level 1, key id the challenge in lowercase hex, counterparty anyone (`wire/testdata/greeting-v2.hex`) |
 
 A live sender writes the challenge into every carrier's header.
 

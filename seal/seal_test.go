@@ -53,7 +53,7 @@ func TestSealAndOpen(t *testing.T) {
 	ctx := context.Background()
 	sender, grace, danny, stranger := person(t), person(t), person(t), person(t)
 	stream := [16]byte{1, 2, 3}
-	k, err := New(ctx, sender, "test", stream, [][33]byte{grace.id, danny.id})
+	k, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{grace.id, danny.id}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,10 +114,10 @@ func TestSealAndOpen(t *testing.T) {
 func TestReaderBounds(t *testing.T) {
 	ctx := context.Background()
 	s := person(t)
-	if _, err := New(ctx, s, "test", [16]byte{}, nil); err == nil {
+	if _, err := New(ctx, s, "test", [16]byte{}, s.id, nil, nil); err == nil {
 		t.Fatal("sealed to nobody")
 	}
-	if _, err := New(ctx, s, "test", [16]byte{}, make([][33]byte, wire.MaxReaders+1)); err == nil {
+	if _, err := New(ctx, s, "test", [16]byte{}, s.id, make([][33]byte, wire.MaxReaders+1), nil); err == nil {
 		t.Fatal("sealed to too many")
 	}
 }
@@ -140,7 +140,7 @@ func (stalls) Decrypt(context.Context, wallet.DecryptArgs, string) (*wallet.Decr
 func TestAWalletThatStallsIsNotARefusal(t *testing.T) {
 	ctx := context.Background()
 	s, r := person(t), person(t)
-	k, err := New(ctx, s, "test", [16]byte{}, [][33]byte{r.id})
+	k, err := New(ctx, s, "test", [16]byte{}, s.id, [][33]byte{r.id}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestAWalletThatStallsIsNotARefusal(t *testing.T) {
 func TestAWalletDownIsNotARefusal(t *testing.T) {
 	ctx := context.Background()
 	s, r := person(t), person(t)
-	k, err := New(ctx, s, "test", [16]byte{}, [][33]byte{r.id})
+	k, err := New(ctx, s, "test", [16]byte{}, s.id, [][33]byte{r.id}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

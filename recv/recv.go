@@ -43,6 +43,7 @@ import (
 	"sync"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
 	"github.com/lightwebinc/bcommon/carrier"
@@ -81,6 +82,18 @@ const (
 // in the seal block. It answers seal.ErrNotForYou when there is none; any
 // other error decides nothing.
 type Opener func(ctx context.Context, sender [33]byte, stream [16]byte, b wire.SealBlock) (*seal.Key, error)
+
+// openOneTime opens b's one-time wrap with the listener's one-time key,
+// into *key. A wrap for another listener does not open, and the wallet
+// opener is asked next.
+func openOneTime(ot *ec.PrivateKey, h wire.Header, b wire.SealBlock, key **seal.Key) bool {
+	k, err := seal.OpenOneTime(ot, h.Identity, h.Stream, b)
+	if err != nil {
+		return false
+	}
+	*key = k
+	return true
+}
 
 // Outpoint names a funding output: its transaction id, as the chain hashes
 // it, and its output index, big-endian.
@@ -140,6 +153,11 @@ type Options struct {
 	// its data is written.
 	Opener   Opener
 	SealedOK bool
+	// OneTime is a live listener's one-time private key for this
+	// connection, the one its signed greeting carried. A stream sealed to
+	// it with a one-time wrap opens with it and no wallet call; it is held
+	// by the caller only for the connection.
+	OneTime *ec.PrivateKey
 	// SealedOnly refuses a stream that is not sealed.
 	SealedOnly bool
 	// Workers is how many carriers are checked at once; zero is one per
@@ -182,6 +200,9 @@ type Summary struct {
 	// data written, and Readers how many it was sealed to.
 	Sealed, Opened bool
 	Readers        int
+	// OneTime reports a stream opened from its one-time wrap: forward
+	// secret, nothing kept opens it again.
+	OneTime bool
 }
 
 // Refusal is a verdict: the stream did not verify. Carrier is the index of
@@ -500,6 +521,8 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 				s.Readers, ct = len(b.Wraps), rest
 				switch {
 				case o.SealedOK:
+				case o.OneTime != nil && b.HasOneTime && openOneTime(o.OneTime, h, b, &key):
+					s.Opened, s.OneTime = true, true
 				case o.Opener == nil:
 					return refuse(RefusedSealed, "this data verified and is sealed to %d reader(s); you gave no key to open it with (-home with an identity, or -wallet), or -sealed-ok to check it without opening", len(b.Wraps))
 				default:

@@ -35,11 +35,13 @@ are always printed.
 | `-chunk SIZE` | `4M` | data per carrier, at most 4M; bytes, or with `K` or `M` |
 | `-lines` | off | one carrier per line of input, sent as each line arrives |
 | `-to KEY` | none | seal the data to a reader's identity key; repeat, or separate several with commas, up to 16 |
+| `-listener KEY` | none | the far end's identity key: refuse a far end whose greeting this key did not sign |
 | `-w DURATION` | `2m` | how long to wait for the far end to take a write, and for its verdict |
 | `-max-age N` | no limit | spend only postage mined no more than N blocks below the header source's tip; a duration such as `24h` is taken at ten minutes a block |
 
-One carrier spends one funding output. Sealing adds 4 + 32 + 1 + 80 per
-reader bytes to the first carrier and 16 to each carrier.
+One carrier spends one funding output. Sealing adds 4 + 32 + 1 + 1 + 80
+per reader bytes to the first carrier (33 more with a one-time wrap) and
+16 to each carrier.
 
 `-to` seals the stream: only the readers it names can read the data,
 and anyone else, the path included, sees only its length. Verification
@@ -68,6 +70,20 @@ sender with no `-to` stops before spending anything if the far end takes
 only sealed streams, and a sender adopts the far end's `-max-age` when it
 is stricter than its own. A stream written with `-o` answers no
 challenge: it is a recording.
+
+A listener with an identity (its home's, or `-wallet`) signs its
+greeting and offers a one-time key made for that connection. A stream
+sealed to that listener (`-to` its key) is wrapped to the one-time key in
+place of its identity key, and both sides forget their one-time keys when
+the stream ends: a recording of it does not open later, not even with the
+listener's identity key (forward secrecy). Other readers named with `-to`,
+and every stream written with `-o`, are wrapped to identity keys. The
+listener's report says which kind it opened.
+
+`-listener KEY` names the far end: a greeting not signed by that key is
+refused before anything is spent, so a relay cannot pass a listener's
+challenge through to you. A signed greeting changed on the path is refused
+whether or not you named the listener.
 
 The sender waits for the far end's one-line verdict and exits with it: 0
 verified, 3 refused, 4 refused because the far end pinned another sender

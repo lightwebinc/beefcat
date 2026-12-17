@@ -62,3 +62,24 @@ func (g *global) opener(walletURL string) recv.Opener {
 		return k, err
 	}
 }
+
+// greetingSigner is a listener's identity for signing its greetings: the
+// BRC-100 wallet at walletURL, else the home's identity. A listener with
+// neither greets unsigned.
+func (g *global) greetingSigner(walletURL string) func(ctx context.Context) (wallet.Interface, error) {
+	if walletURL == "" {
+		if _, err := os.Stat(filepath.Join(g.home, "identity.json")); err != nil {
+			return nil
+		}
+	}
+	return func(context.Context) (wallet.Interface, error) {
+		if walletURL != "" {
+			return openReaderWallet(walletURL)
+		}
+		e, err := g.wallet()
+		if err != nil {
+			return nil, err
+		}
+		return e.Signer(), nil
+	}
+}

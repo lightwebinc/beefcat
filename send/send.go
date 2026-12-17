@@ -58,13 +58,19 @@ type Sender struct {
 	Challenge [32]byte
 	// Readers, when set, seals the stream to these identity keys.
 	Readers [][33]byte
+	// Live, when set, gives its listener (one of Readers) a one-time wrap
+	// in place of its identity wrap: forward secrecy (package seal).
+	Live *seal.Live
 
 	trees map[string]*transaction.Transaction
 }
 
 // Stats are what one stream sent.
 type Stats struct {
-	Stream   [16]byte
+	Stream [16]byte
+	// OneTime reports a stream sealed to its listener with a one-time
+	// wrap.
+	OneTime  bool
 	Carriers int
 	Bytes    int64
 	// Wire is the bytes written: frames and preamble.
@@ -104,9 +110,10 @@ func (s *Sender) Stream(ctx context.Context, r io.Reader, w io.Writer) (Stats, e
 	var sk *seal.Key
 	if len(s.Readers) > 0 {
 		var err error
-		if sk, err = seal.New(ctx, s.Wallet, s.Originator, st.Stream, s.Readers); err != nil {
+		if sk, err = seal.New(ctx, s.Wallet, s.Originator, st.Stream, s.Identity, s.Readers, s.Live); err != nil {
 			return st, err
 		}
+		st.OneTime = s.Live != nil
 	}
 	if err := wire.WritePreamble(w); err != nil {
 		return st, err
