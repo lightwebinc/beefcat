@@ -106,6 +106,24 @@ limit is what lets that record forget. Both are off by default: a
 receiver with neither is the stateless one the rest of this page
 describes.
 
+**A live stream answers the listener.** The listener speaks first, with
+a fresh challenge, and the sender signs it into every carrier. A stream
+recorded on its way and sent again answers another connection's
+challenge and is refused, with no record kept by anyone. A file answers
+none, so a listener takes one only when told to (`-recorded`).
+
+**A listener outlasts bad callers.** It answers each connection with its
+verdict and goes on until one stream verifies, so a port scanner or a
+forgery does not end it. It stops once it has written data, so standard
+output never holds two streams.
+
+**Sealing hides the data, not the proof.** A sealed stream's data is
+AES-256-GCM under a key made for that stream, and the key is wrapped to
+each reader with BRC-2 from the sender's wallet, on the segment and
+commitment rules of BRC-369. Every check but opening it still runs for
+anyone: a relay or an auditor proves the sender, the order and the
+postage of a stream it cannot read.
+
 **Sending asks nothing of the chain.** Postage is mined ahead and kept
 with its proof, so a send works wherever a TCP connection does, and its
 speed is the speed of hashing and signing. The one exception is a send
@@ -126,9 +144,8 @@ Each of these is a seam, left open rather than closed off.
 | --- | --- |
 | Multicast delivery | The frame is already the object a multicast plane carries: one send reaching every subscribed receiver, each verifying on its own |
 | A payment back to the sender | A receiver paying for what it verified, from the identity key it just proved |
-| Encryption | Confidential streams; today the data is signed and readable on the path |
 | Resolving a name to the sender's key | `-k` taking a handle instead of a key |
 | Keeping a listener open for many streams | A drop box |
 | A receiver that watches for retraction after the fact | Today `-unspent` looks once, at verification time |
 | A record of outputs seen that receivers share | Refusing a stream another receiver already took; today each `-seen` file is one receiver's |
-| A carrier that names who it is for | Refusing a stream sent to someone else, with no shared record |
+| Postage that names who it is for | A recording refused by every receiver it was not made for; today a seal hides the data from them, but the stream still verifies |

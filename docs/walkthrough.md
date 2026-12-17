@@ -1,5 +1,10 @@
 # A run on mainnet
 
+> [!NOTE]
+> This run was made with beefcat 0.5, in stream format 1. Format 2 adds a
+> 32-byte challenge to each payload header, a listener's greeting, and
+> sealing ([frozen.md](frozen.md)); the rest is unchanged.
+
 One sender, one receiver on another host, real postage on BSV mainnet. The
 output below is what the commands printed. Host names and addresses are
 replaced with example ones, long ids are shortened in places with an

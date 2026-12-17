@@ -92,6 +92,19 @@ expect 4 REFUSED-UNTRUSTED beefcat verify $rx -k 0279be667ef9dcbbac55a06295ce870
 # shellcheck disable=SC2086
 expect 0 "THE SENDER IS NOT PINNED" beefcat verify $rx "$work/s.bcat"
 
+# Sealed to a reader: it opens; anyone else is refused; -sealed-ok checks
+# without opening.
+beefcat init -home "$work/reader" -devchain "$chain" >/dev/null 2>&1 || fail "reader init"
+rk=$(beefcat status -home "$work/reader" | awk '/^identity/{print $2}')
+beefcat -to "$rk" -o "$work/sealed.bcat" <"$work/in" 2>/dev/null || fail "sealed send"
+# shellcheck disable=SC2086
+beefcat verify $rx -home "$work/reader" -k "$key" "$work/sealed.bcat" 2>/dev/null | cmp -s - "$work/in" || fail "the reader did not open it"
+# shellcheck disable=SC2086
+expect 4 REFUSED-SEALED beefcat verify $rx -k "$key" "$work/sealed.bcat"
+# shellcheck disable=SC2086
+expect 0 VERIFIED beefcat verify $rx -sealed-ok -k "$key" "$work/sealed.bcat"
+[ ! -s "$work/x.out" ] || fail "-sealed-ok wrote data"
+
 # Retracted: the sweep is mined, and a reader that checks spends refuses.
 beefcat sweep -yes >/dev/null 2>&1 || fail "sweep"
 # shellcheck disable=SC2086
