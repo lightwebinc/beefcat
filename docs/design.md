@@ -132,4 +132,3 @@ Each of these is a seam, left open rather than closed off.
 | A receiver that watches for retraction after the fact | Today `-unspent` looks once, at verification time |
 | A record of outputs seen that receivers share | Refusing a stream another receiver already took; today each `-seen` file is one receiver's |
 | A carrier that names who it is for | Refusing a stream sent to someone else, with no shared record |
-| A local header chain on the receiver | Headers checked for work and linked to their parents, from several sources: a forged proof would have to out-work the chain, not one header at a floor from one source |

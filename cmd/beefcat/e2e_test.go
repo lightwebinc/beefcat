@@ -353,7 +353,7 @@ func TestRefusals(t *testing.T) {
 		refused(t, "REFUSED-DECODE", code, out, e)
 	})
 	t.Run("postage on another chain", func(t *testing.T) {
-		_, elsewhere := newChain(t)
+		elsewhere := r.elsewhere(t)
 		code, out, e := cat(t, good, "verify", "-network", "regtest", "-headers", elsewhere, "-k", r.key)
 		if out = refused(t, "REFUSED-BUMP", code, out, e); len(out) != 0 {
 			t.Fatal("data with unproven postage was written")
@@ -779,7 +779,7 @@ func TestCarrierWithProof(t *testing.T) {
 // refused for that, whoever is pinned.
 func TestUntrustedMeansVerified(t *testing.T) {
 	r := newRig(t, 1)
-	_, elsewhere := newChain(t)
+	elsewhere := r.elsewhere(t)
 	stranger := "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
 	code, out, e := cat(t, r.stream([]byte("data")), "verify", "-network", "regtest", "-headers", elsewhere, "-k", stranger)
 	refused(t, "REFUSED-BUMP", code, out, e)
@@ -1093,6 +1093,19 @@ func TestNoPostageSpentAfterSendReturns(t *testing.T) {
 }
 
 // mine adds n blocks to the rig's chain.
+// elsewhere is another chain, taller than the rig's: it holds every height
+// the rig's proofs name, with other blocks there.
+func (r *rig) elsewhere(t *testing.T) string {
+	t.Helper()
+	c, url := newChain(t)
+	if n := int(r.chain.Height()) - int(c.Height()) + 2; n > 0 {
+		if _, err := c.Generate(n, "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return url
+}
+
 func (r *rig) mine(n int) {
 	r.t.Helper()
 	if _, err := r.chain.Generate(n, "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"); err != nil {

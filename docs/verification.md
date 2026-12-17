@@ -88,7 +88,7 @@ refused, from 0.
 | Exit | Meaning |
 | --- | --- |
 | 0 | The whole stream verified |
-| 1 | No verdict: the header source or chain view did not answer, or reading or writing failed |
+| 1 | No verdict: the header sources did not answer, disagree, have not reached the proof's block or follow another chain; the chain view did not answer; or reading or writing failed |
 | 2 | Usage |
 | 3 | Refused: the data did not verify |
 | 4 | Refused: the data verified, but its sender is not one you pinned |
@@ -156,7 +156,7 @@ What they do not do:
 | --- | --- |
 | Age is the postage's, not the data's | A sender can sign on postage at any time, before it is mined or long after, and inside the limit an old stream is as young as a new one. Only the record refuses it |
 | The record is this receiver's | A stream one receiver took still verifies at another whose record is empty. Nothing in a carrier names who it is for |
-| The tip comes from your header source | A source that understates its tip makes old postage look young. It is the same single source the proofs rest on: see below |
+| The tip comes from your header sources | With one source, a source that understates its tip makes old postage look young. With several, age is measured from the highest tip: see below |
 
 ## Pinning the sender
 
@@ -206,41 +206,32 @@ print. Get it from the sender over a channel you already trust.
 
 ## How far the header check goes
 
-Your header source is the one thing you trust, and today beefcat trusts
-it more than SPV has to. For each block a proof names, it asks one remote
-source for that block's header and checks two things: that the header's
-own proof of work meets its stated target, and, on mainnet, that the
-target is no easier than a fixed floor well below real difficulty. It
-does not hold a chain of headers, so it does not check that the header
-links back to the ones before it, or that it is on the chain with the
-most work. A source that serves only Merkle roots, with no header
-fields (a bare URL), has nothing checked at all: it is taken at its word.
+Your header sources are the one thing you trust. beefcat keeps no chain of
+its own and names no header software: it asks the sources you give, or a
+header service it finds on this host, or WhatsOnChain
+([usage.md](usage.md#header-sources)).
 
-That is weaker than a real block in two ways:
+What it checks of a source's answers:
 
-| Gap | What it allows |
+| Check | What it closes |
 | --- | --- |
-| One source | Whoever controls the source, or the path to it, can serve a header of their own |
-| No chain linkage, and a floor instead of real difficulty | A forged header needs only the floor's work, once, not the work of a real block and everything after it |
+| The chain check: before first use, the source holds the network's root at height 900,000 (on regtest, neither public network's block 1) | A source on another network, whose answers would read as forgeries |
+| Each header comes back whole, hashes to itself, meets its own target and, on mainnet, a floor well below real difficulty | A source that makes up a root: a forged header costs a mined block's work at the floor. A source that answers only roots (a plain URL) is taken at its word |
+| A source that has not reached the proof's block, by up to six blocks, is no verdict | A service one block behind calling fresh postage forged |
+| With several sources, N must agree and none may hold another root | One source, or the path to it, deciding alone |
 
-So against a source that serves headers, a forged proof costs an
-attacker who can answer for it about as much as mining one header at the
-floor. That is real work, and far less than out-working the chain.
-Against a source that serves only roots it costs no work at all: use one
-only where you run it and trust the path to it.
+What a source you run adds is the chain: `bheaderd` links every header to
+its parent, holds each to the exact difficulty rule and its release's
+checkpoints, and keeps the chain with the most work among several
+upstreams. A forged proof then has to out-work the chain, not one header at
+a floor. beefcat does not do that itself, by design: a header service does
+it once for every program on the host, and a one-shot command should not
+fetch 78 MB of headers.
 
-A local header chain on the receiver closes both gaps: every header
-checked for work and linked to its parent, kept from several sources,
-with the most-work chain taken. beefcat does not have one yet. Until it
-does, point `-headers` at a header service you run (`bhs:URL`,
-`chaintracks:URL`), which keeps such a chain itself, and reach it over a
-path you trust.
-
-The tip that `-max-age` and `-min-conf` measure against comes from the
-same one source and is taken at its word, so a source that understates
-its tip passes postage older than your limit, and one that overstates it
-refuses postage that is young enough. A local header chain closes that
-too.
+The tip that `-max-age` and `-min-conf` measure against comes from the same
+sources: age from the highest tip, confirmations from the lowest. A source
+that misreports its tip can refuse postage that should pass, and cannot
+admit postage that should not.
 
 A header source that fails, rather than answering no, gives no verdict.
 A proof naming a block the source will not answer for at all can

@@ -90,6 +90,14 @@ type Seen interface {
 	Floor() uint32
 }
 
+// TipRange is a header source that reports more than one tip: several
+// sources that need not stand at the same height. A reader measures
+// -max-age from the highest and confirmations from the lowest, so a
+// source that misreports its tip can refuse postage and never admit it.
+type TipRange interface {
+	TipRange(ctx context.Context) (lo, hi uint32, err error)
+}
+
 // Options are a reader's choices.
 type Options struct {
 	// Headers is the reader's own header source. Required.
@@ -221,7 +229,7 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 	}
 	// The tip is asked once, of the reader's own header source, and only
 	// by a reader that holds postage to a depth.
-	var tip uint32
+	var tip, lowTip uint32
 	haveTip := false
 
 	// n counts the carriers accepted: those written and those in the batch.
@@ -368,22 +376,26 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 		age := uint32(0)
 		if o.MaxAge > 0 || o.MinConf > 1 {
 			if !haveTip {
-				t, err := o.Headers.CurrentHeight(ctx)
+				lo, t, err := tipRange(ctx, o.Headers)
 				if err != nil {
 					if ferr := flush(); ferr != nil {
 						return s, ferr
 					}
 					return s, fmt.Errorf("carrier %d: could not ask the header source for its tip, to tell how old the postage is: %w", n, err)
 				}
-				tip, haveTip = t, true
+				tip, lowTip, haveTip = t, lo, true
 			}
 			// A block the source proved and does not yet count in its tip
 			// is taken as the tip.
 			if tip > c.height {
 				age = tip - c.height
 			}
-			if conf := uint64(age) + 1; conf < uint64(o.MinConf) {
-				return refuse(RefusedStale, "funding transaction %s was mined at height %d and has %d confirmation(s) at tip %d, fewer than the %d you require: its postage is not deep enough yet", c.tree, c.height, conf, tip, o.MinConf)
+			conf := uint64(1)
+			if lowTip > c.height {
+				conf += uint64(lowTip - c.height)
+			}
+			if conf < uint64(o.MinConf) {
+				return refuse(RefusedStale, "funding transaction %s was mined at height %d and has %d confirmation(s) at tip %d, fewer than the %d you require: its postage is not deep enough yet", c.tree, c.height, conf, lowTip, o.MinConf)
 			}
 			if o.MaxAge > 0 && age > o.MaxAge {
 				return refuse(RefusedStale, "funding transaction %s was mined at height %d, %d block(s) below tip %d, and you take postage no older than %d: its postage is too old", c.tree, c.height, age, tip, o.MaxAge)
@@ -447,6 +459,16 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 		return s, err
 	}
 	return s, errors.New("the reader stopped without an answer")
+}
+
+// tipRange is the lowest and highest tip of a source that reports several,
+// and the one tip twice of any other.
+func tipRange(ctx context.Context, t chaintracker.ChainTracker) (uint32, uint32, error) {
+	if r, ok := t.(TipRange); ok {
+		return r.TipRange(ctx)
+	}
+	h, err := t.CurrentHeight(ctx)
+	return h, h, err
 }
 
 // reversed is a transaction id in the order it is written.

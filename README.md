@@ -71,7 +71,7 @@ carrier that failed, prints a banner, and exits nonzero:
 | Postage older than you allow, or not deep enough (with `-max-age`, `-min-conf`) | `REFUSED-STALE` | 3 |
 | A stream this receiver took before (with `-seen`) | `REFUSED-REPLAY` | 3 |
 | Verified, but not from a sender you pinned | `REFUSED-UNTRUSTED` | 4 |
-| The header source did not answer: no verdict | `ERROR` | 1 |
+| The header sources did not answer, disagree, are behind or follow another chain: no verdict | `ERROR` | 1 |
 
 A stream that verifies from a sender you did not pin is written, with a
 warning as loud as a refusal: anyone with a funded key can send data that
