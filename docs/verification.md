@@ -33,7 +33,8 @@ stopping at the first that fails:
 | 5 | Its input is unlocked by exactly one canonical signature, so nobody can rewrite it under another transaction id | `REFUSED-UNLOCKING` |
 | 6 | Its lock is the key the named identity derives | `REFUSED-KEY-DERIVE` |
 | 7 | The signature over the data verifies under that key | `REFUSED-SIG` |
-| 8 | Same sender and same stream as the first carrier, and the next sequence number | `REFUSED-KEY`, `REFUSED-SEQ` |
+| 8 | Same sender, stream and challenge as the first carrier, sealed or not like it, and the next sequence number | `REFUSED-KEY`, `REFUSED-SEQ`, `REFUSED-DECODE` |
+| 8a | At a listener, on the first carrier: the stream answers the challenge this connection was sent (a stream made ahead of time only with `-recorded`); with `-sealed`, it is sealed | `REFUSED-REPLAY`, `REFUSED-SEALED` |
 | 9 | It spends a beefcat funding output of the sender's own, in a transaction that carries its own Merkle path, and that path leads from that transaction | `REFUSED-DECODE`, `REFUSED-BUMP` |
 | 10 | No earlier carrier of the stream spent that output | `REFUSED-FORK` |
 | 11 | SPV: the input's signature satisfies the funding output, and the Merkle path leads to a root your header source holds at that height | `REFUSED-SIG`, `REFUSED-BUMP` |
@@ -41,6 +42,8 @@ stopping at the first that fails:
 | 13 | With `-unspent`: the chain view shows the funding output unspent, or spent by this carrier | `REFUSED-RETRACTED` |
 | 14 | With `-seen`: the funding transaction was mined no lower than the height your record of outputs you accepted carriers on was cleared to, and the funding output is not in that record | `REFUSED-STALE`, `REFUSED-REPLAY`, `REFUSED-FORK` |
 | 15 | The sender is one you pinned with `-k`, if you pinned any | `REFUSED-UNTRUSTED` |
+| 16 | Sealed: the first carrier holds a well-formed seal block, and one of its wraps opens with your identity to the key its commitment names (skipped with `-sealed-ok`) | `REFUSED-DECODE`, `REFUSED-SEALED` |
+| 17 | Sealed: the carrier's ciphertext opens under that key at its own sequence | `REFUSED-DECODE` |
 
 Only then is the carrier's data written. After the carrier that signs
 itself as the last:
@@ -57,6 +60,9 @@ sender does not verify, and neither does one with a carrier repeated.
 
 The sender is asked about last, so `REFUSED-UNTRUSTED` always means the
 same thing: the data is genuine, and it is not from a sender you pinned.
+`REFUSED-SEALED` after it means the same of the readers: the stream is
+genuine, and it was not sealed to you. A wallet that does not answer is
+no verdict, exit 1, never `REFUSED-SEALED`.
 Data that fails any other check is refused for that, whoever sent it.
 
 Check 9 closes a cheap forgery. A transaction that spends a mined coin
@@ -91,7 +97,7 @@ refused, from 0.
 | 1 | No verdict: the header sources did not answer, disagree, have not reached the proof's block or follow another chain; the chain view did not answer; or reading or writing failed |
 | 2 | Usage |
 | 3 | Refused: the data did not verify |
-| 4 | Refused: the data verified, but its sender is not one you pinned |
+| 4 | Refused: the data verified, but its sender is not one you pinned, or it is sealed and not to you |
 
 An outage is never reported as a forgery, and a forgery is never
 reported as an outage. Exit 1 says beefcat could not decide.
@@ -113,8 +119,13 @@ left by an earlier run is refused before anything is read.
 ## Age and replay
 
 A carrier is never mined, so nothing on the chain says an output was
-used, and a stream that verified once verifies again. Two checks, both
-off unless asked for, close that for one receiver.
+used, and a stream that verified once verifies again. A listener closes
+that for live streams: each connection gets a fresh challenge, the
+sender signs it into every carrier, and a stream recorded and sent again
+answers another challenge (`REFUSED-REPLAY`, check 8a). A stream made
+ahead of time, a file, answers none, and a listener refuses it unless
+given `-recorded`. For recordings, and for `beefcat verify`, two checks,
+both off unless asked for, close it for one receiver.
 
 **Age** (`-max-age N`, `-min-conf N`). A carrier has no time of its own.
 The one time the chain vouches for is the height of the block that mined
@@ -155,7 +166,8 @@ What they do not do:
 | Limit | Why |
 | --- | --- |
 | Age is the postage's, not the data's | A sender can sign on postage at any time, before it is mined or long after, and inside the limit an old stream is as young as a new one. Only the record refuses it |
-| The record is this receiver's | A stream one receiver took still verifies at another whose record is empty. Nothing in a carrier names who it is for |
+| The challenge is not authenticated | A relay the sender connects to in place of the listener can pass the listener's challenge through and forward the carriers: the stream is live, but the sender may not have meant this listener. Seal to the listener (`-to`) when that matters |
+| The record is this receiver's | A recording one receiver took still verifies at another whose record is empty. Only a live stream's challenge, or a seal, names who it is for |
 | The tip comes from your header sources | With one source, a source that understates its tip makes old postage look young. With several, tips that put it on both sides of the limit are no verdict: see below |
 
 ## Pinning the sender

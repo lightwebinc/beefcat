@@ -44,8 +44,11 @@ Postage is a setup cost, not a fee per message. beefcat spends one funded
 output per carrier and never spends one twice, and enough of them for a
 gigabyte costs about 1,800 satoshis in miner fees. But a carrier is never
 mined, so nothing on the chain records that an output was used: the same
-stream can go to any number of receivers at no further cost. A receiver
-that must take a stream only once keeps its own record of the outputs it
+stream can go to any number of receivers at no further cost. A listener
+takes only live streams, signed to a challenge it sent on that
+connection, so a recording sent again is refused. A stream can also be
+sealed to its readers (`-to KEY`); anyone else checks it and reads
+nothing. A receiver of recordings that must take one only once keeps its own record of the outputs it
 accepted (`-seen`), and one that wants recent postage limits its age
 (`-max-age`); both are off unless asked for. What the proof shows is that the sender's key paid to
 exist on the chain, not what any one message cost.
@@ -69,8 +72,9 @@ carrier that failed, prints a banner, and exits nonzero:
 | A transaction that could be mined, passed off as a carrier | `REFUSED-MINEABLE` | 3 |
 | Data its sender retracted (with `-unspent`) | `REFUSED-RETRACTED` | 3 |
 | Postage older than you allow, or not deep enough (with `-max-age`, `-min-conf`) | `REFUSED-STALE` | 3 |
-| A stream this receiver took before (with `-seen`) | `REFUSED-REPLAY` | 3 |
+| A stream this receiver took before (with `-seen`), or a live stream sent again | `REFUSED-REPLAY` | 3 |
 | Verified, but not from a sender you pinned | `REFUSED-UNTRUSTED` | 4 |
+| Verified, but sealed to someone else | `REFUSED-SEALED` | 4 |
 | The header sources did not answer, disagree, are behind or follow another chain: no verdict | `ERROR` | 1 |
 
 A stream that verifies from a sender you did not pin is written, with a

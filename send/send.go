@@ -29,6 +29,7 @@ import (
 	"github.com/lightwebinc/bcommon/funding"
 
 	"github.com/lightwebinc/beefcat/internal/home"
+	"github.com/lightwebinc/beefcat/seal"
 	"github.com/lightwebinc/beefcat/wire"
 )
 
@@ -52,6 +53,11 @@ type Sender struct {
 	// MinHeight, when not zero, spends only funding trees mined at that
 	// height or above: postage a far end that limits its age still takes.
 	MinHeight uint32
+	// Challenge is the listener's, signed into every carrier; zero for a
+	// stream made ahead of time.
+	Challenge [32]byte
+	// Readers, when set, seals the stream to these identity keys.
+	Readers [][33]byte
 
 	trees map[string]*transaction.Transaction
 }
@@ -95,6 +101,13 @@ func (s *Sender) Stream(ctx context.Context, r io.Reader, w io.Writer) (Stats, e
 	if s.State.NextTreeFrom(s.MinHeight) == nil {
 		return st, ErrNoPostage
 	}
+	var sk *seal.Key
+	if len(s.Readers) > 0 {
+		var err error
+		if sk, err = seal.New(ctx, s.Wallet, s.Originator, st.Stream, s.Readers); err != nil {
+			return st, err
+		}
+	}
 	if err := wire.WritePreamble(w); err != nil {
 		return st, err
 	}
@@ -129,7 +142,7 @@ func (s *Sender) Stream(ctx context.Context, r io.Reader, w io.Writer) (Stats, e
 		err   error
 	}
 	queue := make(chan item, workers)
-	bufs := sync.Pool{New: func() any { b := make([]byte, 0, wire.HeaderLen+chunk); return &b }}
+	bufs := sync.Pool{New: func() any { b := make([]byte, 0, wire.HeaderLen+chunk+wire.TagLen); return &b }}
 	go func() {
 		defer close(queue)
 		slots := make(chan struct{}, workers)
@@ -154,10 +167,18 @@ func (s *Sender) Stream(ctx context.Context, r io.Reader, w io.Writer) (Stats, e
 				fail(err)
 				return false
 			}
-			h := wire.Header{Last: last, Stream: st.Stream, Seq: seq, Identity: s.Identity}
-			seq++
+			h := wire.Header{Last: last, Sealed: sk != nil, Stream: st.Stream, Seq: seq, Identity: s.Identity, Challenge: s.Challenge}
 			bp := bufs.Get().(*[]byte)
-			payload := append(h.Append((*bp)[:0]), data...)
+			payload := h.Append((*bp)[:0])
+			if sk == nil {
+				payload = append(payload, data...)
+			} else {
+				if seq == 0 {
+					payload = sk.Block.Append(payload)
+				}
+				payload = sk.Seal(payload, seq, data)
+			}
+			seq++
 			it := item{frame: make(chan signed, 1)}
 			select {
 			case slots <- struct{}{}:

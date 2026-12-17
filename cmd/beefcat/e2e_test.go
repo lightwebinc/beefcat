@@ -189,7 +189,7 @@ func random(n int) []byte {
 func refused(t *testing.T, want string, code int, out []byte, stderr string) []byte {
 	t.Helper()
 	wantExit := exitRefused
-	if want == "REFUSED-UNTRUSTED" {
+	if want == "REFUSED-UNTRUSTED" || want == "REFUSED-SEALED" {
 		wantExit = exitUntrusted
 	}
 	if code != wantExit {
@@ -533,8 +533,15 @@ func dial(t *testing.T, data []byte, args ...string) (int, string) {
 	}
 }
 
-// listenOnce starts a listener and returns a function that waits for it.
+// listenOnce starts a listener that takes one connection and returns a
+// function that waits for it.
 func listenOnce(t *testing.T, r *rig, port string, flags ...string) func() (int, []byte, string) {
+	t.Helper()
+	return listenRx(t, r, port, append([]string{"-once"}, flags...)...)
+}
+
+// listenRx starts a listener and returns a function that waits for it.
+func listenRx(t *testing.T, r *rig, port string, flags ...string) func() (int, []byte, string) {
 	t.Helper()
 	type res struct {
 		code int
@@ -1143,7 +1150,7 @@ func TestReplay(t *testing.T) {
 	if out = refused(t, "REFUSED-REPLAY", code, out, e); len(out) != 0 {
 		t.Fatalf("a replay wrote %d bytes", len(out))
 	}
-	if !strings.Contains(e, "REPLAY: THIS DATA WAS ACCEPTED BEFORE") {
+	if !strings.Contains(e, "REPLAY: SENT BEFORE, OR NOT SENT TO YOU NOW") {
 		t.Fatalf("no headline:\n%s", e)
 	}
 	// A replay from a sender who is not pinned is still a replay: the pin

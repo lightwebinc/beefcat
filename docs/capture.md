@@ -1,5 +1,10 @@
 # On the wire
 
+> [!NOTE]
+> This capture was made with beefcat 0.5, in stream format 1. Format 2 adds a
+> 32-byte challenge to each payload header, a listener's greeting, and
+> sealing ([frozen.md](frozen.md)); the rest is unchanged.
+
 One short message sent with beefcat on BSV mainnet postage, captured with
 tcpdump, and every byte of it named. The capture is in this directory and
 opens in Wireshark:

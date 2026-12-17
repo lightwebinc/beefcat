@@ -34,10 +34,18 @@ are always printed.
 | `-o FILE` | | write the stream to a file instead of a connection; `-` is standard output |
 | `-chunk SIZE` | `4M` | data per carrier, at most 4M; bytes, or with `K` or `M` |
 | `-lines` | off | one carrier per line of input, sent as each line arrives |
+| `-to KEY` | none | seal the data to a reader's identity key; repeat, or separate several with commas, up to 16 |
 | `-w DURATION` | `2m` | how long to wait for the far end to take a write, and for its verdict |
 | `-max-age N` | no limit | spend only postage mined no more than N blocks below the header source's tip; a duration such as `24h` is taken at ten minutes a block |
 
-One carrier spends one funding output. Standard input is cut into chunks
+One carrier spends one funding output. Sealing adds 4 + 32 + 1 + 80 per
+reader bytes to the first carrier and 16 to each carrier.
+
+`-to` seals the stream: only the readers it names can read the data,
+and anyone else, the path included, sees only its length. Verification
+does not need the key: anyone checks a sealed stream's sender, order,
+end and postage. How it is built is in [frozen.md](frozen.md#sealed-data).
+ Standard input is cut into chunks
 of `-chunk` bytes; the last carrier is signed as the last. With a file on
 standard input the size is known, and a send the home's postage cannot
 finish is refused before anything is spent. With a pipe, a send that runs
@@ -52,9 +60,18 @@ and is refused before anything is spent when no postage is young enough.
 and costs one funding output, and the end of input costs one more for the
 empty carrier that closes the stream.
 
-Over TCP the sender waits for the far end's one-line verdict and exits
-with it: 0 verified, 3 refused, 4 refused because the far end pinned
-another sender. A refusal arrives as soon as the far end reaches it and
+Over TCP the listener speaks first: its greeting carries a fresh
+challenge, which the sender writes into every carrier, so the stream
+answers this connection and no other. The greeting also says when the
+listener takes only sealed streams, and the oldest postage it takes. A
+sender with no `-to` stops before spending anything if the far end takes
+only sealed streams, and a sender adopts the far end's `-max-age` when it
+is stricter than its own. A stream written with `-o` answers no
+challenge: it is a recording.
+
+The sender waits for the far end's one-line verdict and exits with it: 0
+verified, 3 refused, 4 refused because the far end pinned another sender
+or the stream was sealed to someone else. A refusal arrives as soon as the far end reaches it and
 stops the send. Carriers are signed a few ahead of the one being written,
 one per core and at most 16, so that many more than were sent may have
 been spent.
@@ -63,7 +80,12 @@ been spent.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `-l [ADDR:]PORT` | | listen for one connection, then exit |
+| `-l [ADDR:]PORT` | | listen until one stream verifies, then exit |
+| `-once` | off | with `-l`, take one connection and exit with its verdict, whatever it is |
+| `-recorded` | off | with `-l`, also take a stream made ahead of time (`-o`), which answers no challenge |
+| `-sealed` | off | with `-l`, take only sealed streams, and say so in the greeting |
+| `-sealed-ok` | off | take a sealed stream without opening it: check everything and write none of its data; a plain stream is written as usual |
+| `-wallet URL` | the home's key | the BRC-100 wallet that opens sealed streams; without one, the home's identity |
 | `-k KEY` | none | the sender's identity key; repeat, or separate several with commas. Any other sender is refused |
 | `-unspent` | off | also ask the chain view whether each funding output is spent by another transaction, and refuse data its sender retracted |
 | `-save FILE` | | write the data to FILE only if the whole stream verified, instead of standard output; FILE must not exist |
@@ -86,13 +108,29 @@ when it starts, against the tip then; its stream is measured against
 the tip when it arrives), and postage mined
 below the height the file was cleared to is refused from then on, even
 by a run with a longer limit. A receiver that restarts for each
-stream, as `-l` does, shares one FILE across its runs; another receiver
+stream, as `-l -once` does, shares one FILE across its runs; another receiver
 with another file knows nothing of it.
 
 `-l PORT` listens on every address. Give an address to listen on one:
-`-l 127.0.0.1:9000`. A listener takes the first connection and exits
-with its verdict, so anything that connects first, a port scanner
-included, ends it with a refusal. Listen where only the sender reaches.
+`-l 127.0.0.1:9000`. A listener answers each connection with its
+verdict and goes on listening until a stream verifies, so a port scanner
+or a bad stream ends nothing. It also stops once it has written any data,
+even from a stream that was then refused, so standard output never holds
+two streams. `-once` takes the first connection, whatever it brings.
+
+A listener takes only live streams unless given `-recorded`: a stream
+recorded on its way to one listener and sent again, to it or another,
+answers another challenge and is refused (`REFUSED-REPLAY`). To send a
+recording to plain netcat, or through anything that cannot answer a
+greeting, write it with `beefcat -o - | nc HOST PORT`, and receive with
+`beefcat verify` or `beefcat -l PORT -recorded`.
+
+A sealed stream is opened with the receiver's identity: the home's key,
+or the wallet given with `-wallet`. A receiver that is not among its
+readers refuses it (`REFUSED-SEALED`, exit 4) and writes nothing. A wallet that does not answer
+within two minutes, every call together, is no verdict (exit 1): a
+receiver opens unattended, so grant its wallet the `beefcat seal`
+protocol ahead of time if the wallet asks before decrypting.
 
 ### init
 

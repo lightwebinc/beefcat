@@ -50,6 +50,7 @@ import (
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/verify"
 
+	"github.com/lightwebinc/beefcat/seal"
 	"github.com/lightwebinc/beefcat/wire"
 )
 
@@ -67,9 +68,19 @@ const (
 	// than the reader allows, or not deep enough yet.
 	RefusedStale verify.Code = "REFUSED-STALE"
 	// RefusedReplay is a carrier the reader accepted before: the same
-	// carrier, on a funding output in the reader's record.
+	// carrier, on a funding output in the reader's record; or, at a
+	// listener, a stream that does not answer the challenge it sent.
 	RefusedReplay verify.Code = "REFUSED-REPLAY"
+	// RefusedSealed is a stream that verified and is sealed to nobody the
+	// reader holds a key for; or a plain stream where the reader takes
+	// only sealed ones.
+	RefusedSealed verify.Code = "REFUSED-SEALED"
 )
+
+// Opener finds a sealed stream's key: the reader's own wrap among those
+// in the seal block. It answers seal.ErrNotForYou when there is none; any
+// other error decides nothing.
+type Opener func(ctx context.Context, sender [33]byte, stream [16]byte, b wire.SealBlock) (*seal.Key, error)
 
 // Outpoint names a funding output: its transaction id, as the chain hashes
 // it, and its output index, big-endian.
@@ -118,6 +129,19 @@ type Options struct {
 	// before, and records each one accepted, durably, before that
 	// carrier's data is written.
 	Seen Seen
+	// Live requires every carrier to carry Challenge: the one a listener
+	// sent on this connection. With Recorded, a stream made ahead of time
+	// (a zero challenge) is taken as well.
+	Live      bool
+	Recorded  bool
+	Challenge [32]byte
+	// Opener opens sealed streams. Without one a sealed stream is refused
+	// as REFUSED-SEALED, unless SealedOK: then it is verified and none of
+	// its data is written.
+	Opener   Opener
+	SealedOK bool
+	// SealedOnly refuses a stream that is not sealed.
+	SealedOnly bool
 	// Workers is how many carriers are checked at once; zero is one per
 	// core, at most 16. Each holds one carrier, so it also bounds memory.
 	// With Seen set, as many verified carriers again may be held while
@@ -152,6 +176,12 @@ type Summary struct {
 	// Replay reports that every funding output was checked against, and
 	// recorded in, the reader's record of outputs seen.
 	Replay bool
+	// Live reports that every carrier carried this listener's challenge.
+	Live bool
+	// Sealed reports a sealed stream, Opened that it was opened and its
+	// data written, and Readers how many it was sealed to.
+	Sealed, Opened bool
+	Readers        int
 }
 
 // Refusal is a verdict: the stream did not verify. Carrier is the index of
@@ -236,6 +266,8 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 	n := 0
 	spent := map[string]bool{}
 	last := false
+	var key *seal.Key
+	var zero, firstChallenge [32]byte
 	// A verdict is given only once everything accepted before it is
 	// recorded and written, so what it says was written, was.
 	refuse := func(code verify.Code, format string, args ...any) (Summary, error) {
@@ -354,6 +386,8 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 			s.Stream = h.Stream
 		}
 		switch {
+		case first && h.Seq != 0:
+			return refuse(verify.RefusedSeq, "the stream begins at sequence %d, not 0: carriers before it are missing", h.Seq)
 		case first:
 		case h.Identity != s.Identity:
 			return refuse(verify.RefusedKey, "signed by %x, but the stream began under %x", h.Identity, s.Identity)
@@ -361,6 +395,23 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 			return refuse(verify.RefusedSeq, "belongs to stream %x, not %x: carriers of another stream were spliced in", h.Stream, s.Stream)
 		case h.Seq != uint64(n): //nolint:gosec // a count
 			return refuse(verify.RefusedSeq, "sequence %d where %d was due: carriers are missing, repeated or out of order", h.Seq, n)
+		case h.Sealed != s.Sealed:
+			return refuse(verify.RefusedDecode, "a stream's carriers are all sealed or none are: carrier %d is not like the first", n)
+		case h.Challenge != firstChallenge:
+			return refuse(verify.RefusedSeq, "carrier %d answers another challenge than the first: carriers of another stream were spliced in", n)
+		}
+		if first {
+			s.Sealed, firstChallenge = h.Sealed, h.Challenge
+			takenRecorded := o.Recorded && h.Challenge == zero
+			if o.Live && h.Challenge != o.Challenge && !takenRecorded {
+				if h.Challenge == zero {
+					return refuse(RefusedReplay, "this stream was made ahead of time (beefcat -o) and answers no challenge: it may be a copy of one sent before. Take such streams with -recorded")
+				}
+				return refuse(RefusedReplay, "this stream answers another challenge than the one this listener sent: it was recorded and sent again, not sent to you now")
+			}
+			if o.SealedOnly && !h.Sealed {
+				return refuse(RefusedSealed, "this stream is not sealed, and you take only sealed streams")
+			}
 		}
 		if c.funding != nil {
 			return failed(c.funding)
@@ -438,6 +489,42 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 		if len(o.Trusted) > 0 && !trusted(o.Trusted, h.Identity) {
 			return refuse(RefusedUntrusted, "this data verified, but its sender %x is not a key you pinned", h.Identity)
 		}
+		data := c.data
+		if h.Sealed {
+			ct := data
+			if first {
+				b, rest, err := wire.ParseSealBlock(data)
+				if err != nil {
+					return refuse(verify.RefusedDecode, "%v", err)
+				}
+				s.Readers, ct = len(b.Wraps), rest
+				switch {
+				case o.SealedOK:
+				case o.Opener == nil:
+					return refuse(RefusedSealed, "this data verified and is sealed to %d reader(s); you gave no key to open it with (-home with an identity, or -wallet), or -sealed-ok to check it without opening", len(b.Wraps))
+				default:
+					k, err := o.Opener(ctx, h.Identity, h.Stream, b)
+					switch {
+					case errors.Is(err, seal.ErrNotForYou):
+						return refuse(RefusedSealed, "this data verified and is sealed to %d reader(s), none of them you (or your wallet would not decrypt for beefcat)", len(b.Wraps))
+					case err != nil:
+						if ferr := flush(); ferr != nil {
+							return s, ferr
+						}
+						return s, fmt.Errorf("carrier %d: opening the sealed stream: %w", n, err)
+					}
+					key, s.Opened = k, true
+				}
+			}
+			data = nil
+			if key != nil {
+				p, err := key.Open(h.Seq, ct)
+				if err != nil {
+					return refuse(verify.RefusedDecode, "%v: the sender sealed it under another key", err)
+				}
+				data = p
+			}
+		}
 		if first {
 			s.Identity, s.HaveIdentity, s.Pinned = h.Identity, true, len(o.Trusted) > 0
 		}
@@ -453,10 +540,11 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 		}
 		spent[c.outpoint] = true
 		n++
-		batch = append(batch, c.data)
+		batch = append(batch, data)
 		s.Tree, s.Height = c.tree, c.height
 		s.Unspent = o.Spends != nil
 		s.Replay = o.Seen != nil
+		s.Live = o.Live && h.Challenge == o.Challenge
 		if haveTip {
 			s.AgeChecked, s.Tip, s.Age = true, tip, max(s.Age, age)
 		}

@@ -48,7 +48,7 @@ const (
 	exitError     = 1 // could not decide, or could not run
 	exitUsage     = 2
 	exitRefused   = 3 // the data did not verify
-	exitUntrusted = 4 // the data verified, from a sender who is not pinned
+	exitUntrusted = 4 // the data verified, from a sender who is not pinned, or sealed to someone else
 )
 
 const usageText = `beefcat: netcat for the BEEF data carrier, with SPV
@@ -75,8 +75,8 @@ retracted, and, when asked for, postage too old (-max-age) or a stream
 taken before (-seen) are refused loudly, with a nonzero exit status:
 
   0  verified        3  refused: the data did not verify
-  1  no verdict      4  refused: the sender is not one you pinned
-  2  usage
+  1  no verdict      4  refused: verified, but from a sender you did not pin,
+  2  usage              or sealed to someone else
 
 Run "beefcat <command> -h" for a command's flags.
 `

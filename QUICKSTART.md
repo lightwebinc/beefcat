@@ -67,6 +67,23 @@ $ RX="-network regtest -headers http://127.0.0.1:18080"
 | Expect no one | `beefcat verify $RX stream.bcat` | verified, with a loud warning |
 | Retract it | `beefcat sweep -yes`, then `beefcat verify $RX -chain asset:http://127.0.0.1:18080 -unspent -k 02c6...9a1e stream.bcat` | `REFUSED-RETRACTED`, exit 3 |
 
+### Seal it
+
+A sealed stream is readable only by the readers it names. Give a reader
+a home of its own (no postage needed), then seal to its identity key:
+
+```console
+$ beefcat init -home reader -devchain http://127.0.0.1:18080
+identity     03a1...77c0
+$ beefcat -to 03a1...77c0 -o sealed.bcat < sent.bin
+```
+
+| Try | Command | Outcome |
+| --- | --- | --- |
+| The reader | `beefcat verify $RX -home reader -k 02c6...9a1e sealed.bcat` | the data, exit 0 |
+| Anyone else | `beefcat verify $RX -k 02c6...9a1e sealed.bcat` | `REFUSED-SEALED`, exit 4 |
+| Check without opening | `beefcat verify $RX -sealed-ok -k 02c6...9a1e sealed.bcat` | verified, nothing written |
+
 `make quickstart-check` runs this page as a script.
 
 ## On mainnet
