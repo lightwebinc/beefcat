@@ -1,6 +1,7 @@
-// Package wire is everything beefcat freezes at its first release: the key
-// derivation, the funding tag, the signed payload header every carrier
-// holds, and the framing of a stream of carriers (docs/frozen.md).
+// Package wire is everything beefcat freezes: the key derivation, the
+// funding tag, the signed payload header every carrier holds, the sealed
+// form of its data, the listener's greeting, and the framing of a stream of
+// carriers (docs/frozen.md).
 //
 // A stream is a preamble followed by frames. Each frame is one carrier in
 // Atomic BEEF (BRC-95): an unmineable transaction whose output holds a
@@ -53,43 +54,50 @@ var (
 	}
 )
 
-// The payload header, 63 bytes, every integer big-endian:
+// The payload header, 95 bytes, every integer big-endian:
 //
 //	offset  size  field
 //	0       4     magic "BCAT"
-//	4       1     version, 1
-//	5       1     flags; bit 0 set on the last carrier of a stream
+//	4       1     version, 2
+//	5       1     flags; bit 0 set on the last carrier of a stream,
+//	              bit 1 on every carrier of a sealed stream
 //	6       16    stream id, random per stream
 //	22      8     sequence, from 0
 //	30      33    the sender's identity key, compressed
-//	63      ...   data, 0 to MaxData bytes
+//	63      32    the challenge the listener sent, or zero for a stream
+//	              made ahead of time
+//	95      ...   data, 0 to MaxData bytes; or, sealed, the seal block on
+//	              the first carrier and then the ciphertext (SealBlock)
 const (
-	Magic     = "BCAT"
-	Version   = 1
-	FlagLast  = 0x01
-	HeaderLen = 63
+	Magic      = "BCAT"
+	Version    = 2
+	FlagLast   = 0x01
+	FlagSealed = 0x02
+	HeaderLen  = 95
 	// MaxData is the most data one carrier holds.
 	MaxData = 4 << 20
-	// MaxFrame bounds one frame: the data, its header and transaction, and
-	// the largest funding tree with its proof.
+	// MaxFrame bounds one frame: the data, its header and seal, its
+	// transaction, and the largest funding tree with its proof.
 	MaxFrame = MaxData + 64<<10
 )
 
 // Preamble opens every stream: seven letters and the framing version.
-var Preamble = []byte("BEEFCAT\x01")
+var Preamble = []byte("BEEFCAT\x02")
 
 // Header is a decoded payload header.
 type Header struct {
-	Last     bool
-	Stream   [16]byte
-	Seq      uint64
-	Identity [33]byte
+	Last      bool
+	Sealed    bool
+	Stream    [16]byte
+	Seq       uint64
+	Identity  [33]byte
+	Challenge [32]byte
 }
 
 // The payload refusals. Their texts are what readers print.
 var (
 	ErrPayload = errors.New("beefcat: payload is not a beefcat record")
-	ErrVersion = errors.New("beefcat: payload version is not 1")
+	ErrVersion = errors.New("beefcat: payload version is not 2")
 )
 
 // Append appends the header to dst.
@@ -97,12 +105,16 @@ func (h Header) Append(dst []byte) []byte {
 	dst = append(dst, Magic...)
 	flags := byte(0)
 	if h.Last {
-		flags = FlagLast
+		flags |= FlagLast
+	}
+	if h.Sealed {
+		flags |= FlagSealed
 	}
 	dst = append(dst, Version, flags)
 	dst = append(dst, h.Stream[:]...)
 	dst = binary.BigEndian.AppendUint64(dst, h.Seq)
-	return append(dst, h.Identity[:]...)
+	dst = append(dst, h.Identity[:]...)
+	return append(dst, h.Challenge[:]...)
 }
 
 // Parse reads a payload's header and returns it with the data that follows.
@@ -116,18 +128,159 @@ func Parse(payload []byte) (Header, []byte, error) {
 	if payload[4] != Version {
 		return h, nil, fmt.Errorf("%w (it is %d)", ErrVersion, payload[4])
 	}
-	if payload[5]&^FlagLast != 0 {
+	if payload[5]&^(FlagLast|FlagSealed) != 0 {
 		return h, nil, fmt.Errorf("%w: unknown flags 0x%02x", ErrPayload, payload[5])
 	}
 	h.Last = payload[5]&FlagLast != 0
+	h.Sealed = payload[5]&FlagSealed != 0
 	copy(h.Stream[:], payload[6:22])
 	h.Seq = binary.BigEndian.Uint64(payload[22:30])
 	copy(h.Identity[:], payload[30:63])
+	copy(h.Challenge[:], payload[63:95])
 	data := payload[HeaderLen:]
-	if len(data) > MaxData {
-		return h, nil, fmt.Errorf("%w: %d bytes of data, more than %d", ErrPayload, len(data), MaxData)
+	if !h.Sealed {
+		if len(data) > MaxData {
+			return h, nil, fmt.Errorf("%w: %d bytes of data, more than %d", ErrPayload, len(data), MaxData)
+		}
+		return h, data, nil
+	}
+	if h.Seq == 0 {
+		if _, _, err := ParseSealBlock(data); err != nil {
+			return h, nil, err
+		}
+		return h, data, nil
+	}
+	if len(data) < TagLen || len(data) > MaxData+TagLen {
+		return h, nil, fmt.Errorf("%w: %d bytes of sealed data, outside %d to %d", ErrPayload, len(data), TagLen, MaxData+TagLen)
 	}
 	return h, data, nil
+}
+
+// The sealed form. A sealed stream's data is BRC-369 keyed content: one
+// content key per stream, sampled, never derived; each carrier one segment,
+// AES-256-GCM under the key's symmetric key with the IV the salt followed
+// by the carrier's sequence number (BRC-369 section 2.3), the 16-byte tag
+// after the ciphertext. The first carrier carries, before its ciphertext,
+// the seal block:
+//
+//	offset  size    field
+//	0       4       salt, random per stream
+//	4       32      the content key's commitment (BRC-369 section 2.2)
+//	36      1       readers, 1 to MaxReaders
+//	37      80 * n  the content key wrapped for each reader (BRC-2), in no
+//	                order: a reader tries its own key on each
+//
+// A reader's wrap is under the key its identity and the sender's derive
+// (BRC-42) for SealProtocol and the stream id in hex.
+const (
+	SaltLen      = 4
+	CommitLen    = 32
+	WrapLen      = 80
+	TagLen       = 16
+	MaxReaders   = 16
+	SealProtocol = "beefcat seal"
+)
+
+// SealBlock is the first sealed carrier's seal block.
+type SealBlock struct {
+	Salt       [SaltLen]byte
+	Commitment [CommitLen]byte
+	Wraps      [][]byte
+}
+
+// Append appends the block to dst.
+func (b SealBlock) Append(dst []byte) []byte {
+	dst = append(dst, b.Salt[:]...)
+	dst = append(dst, b.Commitment[:]...)
+	dst = append(dst, byte(len(b.Wraps)))
+	for _, w := range b.Wraps {
+		dst = append(dst, w...)
+	}
+	return dst
+}
+
+// ParseSealBlock reads the seal block at the start of a first sealed
+// carrier's data and returns it with the ciphertext that follows.
+func ParseSealBlock(data []byte) (SealBlock, []byte, error) {
+	var b SealBlock
+	if len(data) < SaltLen+CommitLen+1 {
+		return b, nil, fmt.Errorf("%w: a sealed stream's first carrier has no seal block", ErrPayload)
+	}
+	copy(b.Salt[:], data)
+	copy(b.Commitment[:], data[SaltLen:])
+	n := int(data[SaltLen+CommitLen])
+	rest := data[SaltLen+CommitLen+1:]
+	if n < 1 || n > MaxReaders || len(rest) < n*WrapLen {
+		return b, nil, fmt.Errorf("%w: a seal block for %d reader(s) in %d bytes", ErrPayload, n, len(rest))
+	}
+	for i := 0; i < n; i++ {
+		b.Wraps = append(b.Wraps, rest[i*WrapLen:(i+1)*WrapLen])
+	}
+	ct := rest[n*WrapLen:]
+	if len(ct) < TagLen || len(ct) > MaxData+TagLen {
+		return b, nil, fmt.Errorf("%w: %d bytes of sealed data, outside %d to %d", ErrPayload, len(ct), TagLen, MaxData+TagLen)
+	}
+	return b, ct, nil
+}
+
+// The greeting: the first bytes a listener writes on a connection, before
+// the sender writes anything, 46 bytes, integers big-endian:
+//
+//	offset  size  field
+//	0       8     magic "BCATHELO"
+//	8       1     version, 1
+//	9       1     flags; bit 0: the listener takes only sealed streams
+//	10      32    the challenge, random per connection, which the sender
+//	              signs into every carrier
+//	42      4     the listener's -max-age in blocks, 0 for none
+//
+// The greeting is not signed. Changing it on the path can stop a stream
+// and cannot get one accepted: the listener checks its own challenge.
+const (
+	GreetingMagic   = "BCATHELO"
+	GreetingVersion = 1
+	GreetingLen     = 46
+	GreetSealedOnly = 0x01
+)
+
+// Greeting is a listener's greeting.
+type Greeting struct {
+	SealedOnly bool
+	Challenge  [32]byte
+	MaxAge     uint32
+}
+
+// Append appends the greeting to dst.
+func (g Greeting) Append(dst []byte) []byte {
+	dst = append(dst, GreetingMagic...)
+	flags := byte(0)
+	if g.SealedOnly {
+		flags = GreetSealedOnly
+	}
+	dst = append(dst, GreetingVersion, flags)
+	dst = append(dst, g.Challenge[:]...)
+	return binary.BigEndian.AppendUint32(dst, g.MaxAge)
+}
+
+// ReadGreeting reads and checks a listener's greeting.
+func ReadGreeting(r io.Reader) (Greeting, error) {
+	var g Greeting
+	b := make([]byte, GreetingLen)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return g, fmt.Errorf("%w: no greeting from the far end (%v): it is not a beefcat listener, or an older one", ErrFrame, err)
+	}
+	switch {
+	case string(b[:8]) != GreetingMagic:
+		return g, fmt.Errorf("%w: the far end did not greet as a beefcat listener (it sent %q)", ErrFrame, b[:8])
+	case b[8] != GreetingVersion:
+		return g, fmt.Errorf("%w: greeting version %d, not %d", ErrFrame, b[8], GreetingVersion)
+	case b[9]&^GreetSealedOnly != 0:
+		return g, fmt.Errorf("%w: greeting with unknown flags 0x%02x", ErrFrame, b[9])
+	}
+	g.SealedOnly = b[9]&GreetSealedOnly != 0
+	copy(g.Challenge[:], b[10:42])
+	g.MaxAge = binary.BigEndian.Uint32(b[42:46])
+	return g, nil
 }
 
 // Classify takes a PushDrop field that opens with the magic as a beefcat

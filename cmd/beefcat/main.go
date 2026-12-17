@@ -75,7 +75,8 @@ retracted, and, when asked for, postage too old (-max-age) or a stream
 taken before (-seen) are refused loudly, with a nonzero exit status:
 
   0  verified        3  refused: the data did not verify
-  1  no verdict      4  refused: the sender is not one you pinned
+  1  no verdict      4  refused: verified, but from a sender you did not pin,
+  2  usage              or sealed to someone else
   2  usage
 
 Run "beefcat <command> -h" for a command's flags.

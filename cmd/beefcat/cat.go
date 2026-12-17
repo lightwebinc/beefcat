@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -91,10 +92,14 @@ type recvFlags struct {
 	maxAge  blockSpan
 	minConf uint
 	seen    string
+	// sealedOK verifies a sealed stream without opening it; wallet opens
+	// sealed streams with a BRC-100 wallet instead of the home's identity.
+	sealedOK bool
+	wallet   string
 }
 
 func (rf *recvFlags) any() bool {
-	return len(rf.keys) > 0 || rf.unspent || rf.save != "" || rf.minConf > 1 || rf.seen != ""
+	return len(rf.keys) > 0 || rf.unspent || rf.save != "" || rf.minConf > 1 || rf.seen != "" || rf.sealedOK || rf.wallet != ""
 }
 
 func addRecvFlags(fs *flag.FlagSet, rf *recvFlags) {
@@ -103,6 +108,8 @@ func addRecvFlags(fs *flag.FlagSet, rf *recvFlags) {
 	fs.StringVar(&rf.save, "save", "", "receive: write the data to FILE only if the whole stream verified, instead of standard output")
 	fs.UintVar(&rf.minConf, "min-conf", 1, "receive: refuse postage with fewer confirmations than this; the block that mined it is the first")
 	fs.StringVar(&rf.seen, "seen", "", "receive: keep a record in FILE of the funding outputs accepted, and refuse a carrier on one already there: a stream is taken once. Use it with -max-age, or FILE grows forever")
+	fs.BoolVar(&rf.sealedOK, "sealed-ok", false, "receive: verify a sealed stream without opening it, and write none of its data")
+	fs.StringVar(&rf.wallet, "wallet", "", "receive: open sealed streams with this BRC-100 wallet (BSV Desktop: json+http://127.0.0.1:3321) instead of the home's identity; loopback only")
 }
 
 func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
@@ -110,7 +117,12 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	var rf recvFlags
 	addRecvFlags(fs, &rf)
 	fs.Var(&rf.maxAge, "max-age", "receive: refuse a carrier whose postage is older than this; send: use only postage no older. "+maxAgeUsage)
-	listen := fs.String("l", "", "receive: listen on [ADDR:]PORT for one stream")
+	listen := fs.String("l", "", "receive: listen on [ADDR:]PORT until one stream verifies")
+	once := fs.Bool("once", false, "receive: take one connection and exit with its verdict, whatever it is")
+	recorded := fs.Bool("recorded", false, "receive: also take a stream made ahead of time (beefcat -o), which answers no challenge")
+	sealedOnly := fs.Bool("sealed", false, "receive: take only sealed streams, and tell senders so")
+	var to keyList
+	fs.Var(&to, "to", "send: seal the stream to this reader's identity key (66 hex characters); repeat or separate with commas, up to 16")
 	out := fs.String("o", "", "send: write the stream to FILE (- is standard output) instead of a connection")
 	chunk := fs.String("chunk", "4M", "send: data per carrier, at most 4M (bytes, or with K or M)")
 	lines := fs.Bool("lines", false, "send: one carrier per line of input, sent as it arrives")
@@ -126,10 +138,19 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 		if len(pos) > 0 || *out != "" {
 			return 0, usage("-l takes no HOST PORT and no -o")
 		}
-		return g.listen(ctx, *listen, rf, *wait)
+		if len(to) > 0 {
+			return 0, usage("-to is for sending")
+		}
+		return g.listen(ctx, *listen, rf, *wait, listenOpts{once: *once, recorded: *recorded, sealedOnly: *sealedOnly})
+	}
+	if *once || *recorded || *sealedOnly {
+		return 0, usage("-once, -recorded and -sealed are for listening (-l)")
+	}
+	if len(to) > wire.MaxReaders {
+		return 0, usage("-to: %d readers, at most %d", len(to), wire.MaxReaders)
 	}
 	if rf.any() {
-		return 0, usage("-k, -unspent, -save, -min-conf and -seen are for receiving (-l, or beefcat verify)")
+		return 0, usage("-k, -unspent, -save, -min-conf, -seen, -sealed-ok and -wallet are for receiving (-l, or beefcat verify)")
 	}
 	size, err := parseSize(*chunk)
 	if err != nil || size > wire.MaxData {
@@ -137,21 +158,48 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	}
 	switch {
 	case *out != "" && len(pos) == 0:
-		return g.sendTo(ctx, "", *out, size, *lines, *wait, uint32(rf.maxAge))
+		return g.sendTo(ctx, "", *out, size, *lines, *wait, uint32(rf.maxAge), to)
 	case *out == "" && len(pos) == 2:
-		return g.sendTo(ctx, net.JoinHostPort(pos[0], pos[1]), "", size, *lines, *wait, uint32(rf.maxAge))
+		return g.sendTo(ctx, net.JoinHostPort(pos[0], pos[1]), "", size, *lines, *wait, uint32(rf.maxAge), to)
 	}
 	return 0, usage("beefcat HOST PORT, beefcat -o FILE, or beefcat -l PORT (beefcat help)")
 }
 
 // sendTo sends standard input to addr, or to the file out. With maxAge it
 // spends only postage mined no more than that many blocks below the tip.
-func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines bool, wait time.Duration, maxAge uint32) (int, error) {
+func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines bool, wait time.Duration, maxAge uint32, to keyList) (int, error) {
 	h, err := g.openHome()
 	if err != nil {
 		return 0, err
 	}
 	defer h.close()
+	// A listener speaks first: its challenge, which every carrier signs,
+	// and its limits, which are met here before anything is spent.
+	var conn *net.TCPConn
+	var greet wire.Greeting
+	if addr != "" {
+		d := net.Dialer{Timeout: 30 * time.Second}
+		c, err := d.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = c.Close() }()
+		conn = c.(*net.TCPConn)
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+		_ = conn.SetReadDeadline(time.Now().Add(wait))
+		if greet, err = wire.ReadGreeting(conn); err != nil {
+			return 0, err
+		}
+		_ = conn.SetReadDeadline(time.Time{})
+		if greet.SealedOnly && len(to) == 0 {
+			return 0, fmt.Errorf("the far end takes only sealed streams: seal this one to its identity key with -to KEY. Nothing was sent")
+		}
+		if greet.MaxAge > 0 && (maxAge == 0 || greet.MaxAge < maxAge) {
+			g.say("the far end takes postage no older than %d block(s)", greet.MaxAge)
+			maxAge = greet.MaxAge
+		}
+	}
 	// A send asks nothing of the chain, but for this: how old the home's
 	// postage is, is told against the header source's tip.
 	minHeight, old := uint32(0), ""
@@ -188,7 +236,6 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 		return 0, send.ErrNoPostage
 	}
 	var w io.Writer
-	var conn *net.TCPConn
 	switch {
 	case out == "-":
 		w = g.stdout
@@ -200,17 +247,8 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 		defer func() { _ = f.Close() }()
 		w = f
 	default:
-		d := net.Dialer{Timeout: 30 * time.Second}
-		c, err := d.DialContext(ctx, "tcp", addr)
-		if err != nil {
-			return 0, err
-		}
-		defer func() { _ = c.Close() }()
-		conn = c.(*net.TCPConn)
 		// A far end that stops reading does not hold the send forever.
 		w = deadlineWriter{conn, wait}
-		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-		defer stop()
 	}
 	// The far end answers with one line: after it has read to the end, or
 	// as soon as it refuses a carrier. A refusal stops the send at once,
@@ -233,7 +271,8 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 		w = bw
 	}
 	sg := h.e.Signer()
-	s := &send.Sender{Wallet: sg, Originator: sg.Originator, State: h.st, Chunk: chunk, Lines: lines, MinHeight: minHeight}
+	s := &send.Sender{Wallet: sg, Originator: sg.Originator, State: h.st, Chunk: chunk, Lines: lines, MinHeight: minHeight,
+		Challenge: greet.Challenge, Readers: to}
 	copy(s.Identity[:], sg.IdentityKey().Compressed())
 	start := time.Now()
 	st, err := s.Stream(sctx, g.stdin, w)
@@ -287,6 +326,10 @@ func (g *global) farEnd(line string) int {
 		g.banner(red, "THE FAR END REFUSED THIS DATA: IT DOES NOT TRUST THIS SENDER", line,
 			"Give the far end this home's identity key (beefcat status) to pin with -k.")
 		return exitUntrusted
+	case word == string(recv.RefusedSealed):
+		g.banner(red, "THE FAR END REFUSED THIS DATA: IT IS NOT SEALED TO THE FAR END", line,
+			"Seal it to the far end's identity key with -to KEY, or send it plain if the far end takes that.")
+		return exitUntrusted
 	case strings.HasPrefix(word, "REFUSED-"):
 		g.banner(red, "THE FAR END REFUSED THIS DATA: "+headline(verify.Code(word)), line)
 		return exitRefused
@@ -319,9 +362,19 @@ func (f flushWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// listen takes one connection, verifies its stream, and answers it with
-// the verdict.
-func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle time.Duration) (int, error) {
+// listenOpts are a listener's own flags.
+type listenOpts struct {
+	once, recorded, sealedOnly bool
+}
+
+// listen takes connections until one stream verifies, and answers each
+// with its verdict. Each connection is greeted with a challenge of its own,
+// which every carrier must carry, so a stream recorded on its way to
+// someone and sent again is refused. A caller that fails (a port scanner, a
+// stream that does not verify) ends nothing, unless -once, or unless data
+// of it already reached standard output: what follows it would read as one
+// output.
+func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle time.Duration, lo listenOpts) (int, error) {
 	if !strings.Contains(addr, ":") {
 		addr = ":" + addr
 	}
@@ -331,6 +384,7 @@ func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle tim
 		return 0, err
 	}
 	defer rd.close()
+	rd.opts.Live, rd.opts.Recorded, rd.opts.SealedOnly = true, lo.recorded, lo.sealedOnly
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", addr)
 	if err != nil {
@@ -345,18 +399,40 @@ func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle tim
 		return 0, err
 	}
 	g.say("listening on %s; proofs are checked against %s", ln.Addr(), rd.src)
-	conn, err := ln.Accept()
-	if err != nil {
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			return 0, err
 		}
-		return 0, err
+		code, wrote := g.serve(ctx, conn, rd, idle)
+		if code == exitOK || lo.once || wrote {
+			return code, nil
+		}
+		g.say("still listening on %s: that caller ended nothing", ln.Addr())
 	}
+}
+
+// serve greets one connection, verifies its stream and answers with the
+// verdict. It reports the exit status and whether any data was written.
+func (g *global) serve(ctx context.Context, conn net.Conn, rd *reader, idle time.Duration) (int, bool) {
 	defer func() { _ = conn.Close() }()
-	_ = ln.Close()
 	stopConn := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopConn()
 	g.say("connection from %s", conn.RemoteAddr())
+	greet := wire.Greeting{SealedOnly: rd.opts.SealedOnly, MaxAge: rd.opts.MaxAge}
+	if _, err := rand.Read(greet.Challenge[:]); err != nil {
+		g.say("%v", err)
+		return exitError, false
+	}
+	rd.opts.Challenge = greet.Challenge
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if _, err := conn.Write(greet.Append(nil)); err != nil {
+		g.say("greeting %s: %v", conn.RemoteAddr(), err)
+		return exitError, false
+	}
 	code, verdict := rd.run(ctx, idleReader{conn, idle})
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	_, _ = io.WriteString(conn, "beefcat "+verdict+"\n")
@@ -368,7 +444,7 @@ func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle tim
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	_, _ = io.Copy(io.Discard, conn)
-	return code, nil
+	return code, rd.wrote
 }
 
 // idleReader fails a read the far end leaves silent for too long.
@@ -431,6 +507,8 @@ type reader struct {
 	opts recv.Options
 	save string
 	seen *seen.Log
+	// wrote is set once a run has written data to standard output.
+	wrote bool
 }
 
 // seenLog is a seen-output file as a reader's record.
@@ -467,7 +545,13 @@ func (g *global) reader(ctx context.Context, rf recvFlags) (*reader, error) {
 	if rf.minConf > 1<<31 {
 		return nil, usage("-min-conf %d: too many", rf.minConf)
 	}
-	rd := &reader{g: g, src: hc, opts: recv.Options{Headers: hc, Trusted: rf.keys, MaxAge: uint32(rf.maxAge), MinConf: uint32(rf.minConf)}, save: rf.save} //nolint:gosec // bounded above
+	rd := &reader{g: g, src: hc, opts: recv.Options{Headers: hc, Trusted: rf.keys, MaxAge: uint32(rf.maxAge), MinConf: uint32(rf.minConf), SealedOK: rf.sealedOK}, save: rf.save} //nolint:gosec // bounded above
+	if rf.sealedOK && rf.wallet != "" {
+		return nil, usage("-sealed-ok opens nothing: it takes no -wallet")
+	}
+	if !rf.sealedOK {
+		rd.opts.Opener = g.opener(rf.wallet)
+	}
 	if rf.unspent {
 		chain, err := g.chain(hc)
 		if err != nil {
@@ -524,6 +608,9 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 	bw := bufio.NewWriterSize(out, 1<<20)
 	start := time.Now()
 	s, err := recv.Receive(ctx, bufio.NewReaderSize(in, 1<<20), bw, rd.opts)
+	if s.Bytes > 0 && tmp == nil {
+		rd.wrote = true
+	}
 	if ferr := bw.Flush(); err == nil && ferr != nil {
 		err = fmt.Errorf("writing the output: %w", ferr)
 	}
@@ -557,7 +644,7 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 		g.banner(red, lines...)
 		_, _ = fmt.Fprintf(g.stderr, "beefcat: %s carrier=%d\n", ref.Code, ref.Carrier)
 		code := exitRefused
-		if ref.Code == recv.RefusedUntrusted {
+		if ref.Code == recv.RefusedUntrusted || ref.Code == recv.RefusedSealed {
 			code = exitUntrusted
 		}
 		return code, fmt.Sprintf("%s carrier=%d %s", ref.Code, ref.Carrier, ref.Reason)
@@ -596,11 +683,21 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 			}
 		}
 		replay := "not checked (-seen): this stream verifies again if it is sent again"
-		if s.Replay {
+		switch {
+		case s.Replay:
 			replay = "every funding output new to your record, and now in it"
+		case s.Live:
+			replay = "this listener's challenge, answered on this connection"
 		}
-		_, _ = fmt.Fprintf(g.stderr, "beefcat: %s %d carrier(s), %d bytes in %s\n  sender      %s (%s)\n  stream      %x\n  postage     funding transaction %s, mined at height %d\n  headers     %s\n  retraction  %s\n  age         %s\n  replay      %s\n",
-			verify.Verified, s.Carriers, s.Bytes, el.Round(time.Millisecond), who, pin, s.Stream, s.Tree, s.Height, rd.src, retract, age, replay)
+		sealed := "no: anyone on the path could read it"
+		switch {
+		case s.Opened:
+			sealed = fmt.Sprintf("to %d reader(s), opened with your key", s.Readers)
+		case s.Sealed:
+			sealed = fmt.Sprintf("to %d reader(s), not opened (-sealed-ok): nothing was written", s.Readers)
+		}
+		_, _ = fmt.Fprintf(g.stderr, "beefcat: %s %d carrier(s), %d bytes in %s\n  sender      %s (%s)\n  stream      %x\n  postage     funding transaction %s, mined at height %d\n  headers     %s\n  retraction  %s\n  age         %s\n  replay      %s\n  sealed      %s\n",
+			verify.Verified, s.Carriers, s.Bytes, el.Round(time.Millisecond), who, pin, s.Stream, s.Tree, s.Height, rd.src, retract, age, replay, sealed)
 	}
 	age, replay := "not-checked", "not-checked"
 	if s.AgeChecked {

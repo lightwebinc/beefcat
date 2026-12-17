@@ -9,7 +9,7 @@ import (
 
 func TestHeaderRoundTrip(t *testing.T) {
 	h := Header{Last: true, Seq: 7}
-	h.Stream[0], h.Identity[0] = 1, 3
+	h.Stream[0], h.Identity[0], h.Challenge[31] = 1, 3, 5
 	p := append(h.Append(nil), "data"...)
 	if len(p) != HeaderLen+4 {
 		t.Fatalf("header is %d bytes, want %d", len(p)-4, HeaderLen)
@@ -29,11 +29,12 @@ func TestHeaderRoundTrip(t *testing.T) {
 func TestParseRefusals(t *testing.T) {
 	good := func() []byte { return Header{}.Append(nil) }
 	for name, mut := range map[string]func([]byte) []byte{
-		"short":         func(p []byte) []byte { return p[:HeaderLen-1] },
-		"magic":         func(p []byte) []byte { p[0] = 'X'; return p },
-		"version":       func(p []byte) []byte { p[4] = 2; return p },
-		"flags":         func(p []byte) []byte { p[5] = 2; return p },
-		"too much data": func(p []byte) []byte { return append(p, make([]byte, MaxData+1)...) },
+		"short":            func(p []byte) []byte { return p[:HeaderLen-1] },
+		"magic":            func(p []byte) []byte { p[0] = 'X'; return p },
+		"version":          func(p []byte) []byte { p[4] = 1; return p },
+		"flags":            func(p []byte) []byte { p[5] = 4; return p },
+		"sealed, no block": func(p []byte) []byte { p[5] = FlagSealed; return p },
+		"too much data":    func(p []byte) []byte { return append(p, make([]byte, MaxData+1)...) },
 	} {
 		if _, _, err := Parse(mut(good())); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -80,7 +81,66 @@ func TestFrames(t *testing.T) {
 	if _, err := ReadFrame(bytes.NewReader([]byte{0, 0})); err != io.ErrUnexpectedEOF {
 		t.Fatalf("a short length: %v", err)
 	}
-	if err := ReadPreamble(bytes.NewReader([]byte("BEEFCAT\x02"))); !errors.Is(err, ErrFrame) {
+	if err := ReadPreamble(bytes.NewReader([]byte("BEEFCAT\x01"))); !errors.Is(err, ErrFrame) {
 		t.Fatalf("another framing version: %v", err)
+	}
+}
+
+func TestSealedPayload(t *testing.T) {
+	b := SealBlock{Salt: [4]byte{1}, Commitment: [32]byte{2}, Wraps: [][]byte{make([]byte, WrapLen), make([]byte, WrapLen)}}
+	h := Header{Sealed: true}
+	first := append(b.Append(h.Append(nil)), make([]byte, TagLen+3)...)
+	got, data, err := Parse(first)
+	if err != nil || !got.Sealed {
+		t.Fatal(err)
+	}
+	pb, ct, err := ParseSealBlock(data)
+	if err != nil || len(pb.Wraps) != 2 || len(ct) != TagLen+3 || pb.Salt != b.Salt || pb.Commitment != b.Commitment {
+		t.Fatalf("%+v %d %v", pb, len(ct), err)
+	}
+	for name, p := range map[string][]byte{
+		"no ciphertext":             b.Append(h.Append(nil)),
+		"wraps cut short":           b.Append(h.Append(nil))[:HeaderLen+37+WrapLen],
+		"no readers":                append(SealBlock{}.Append(h.Append(nil)), make([]byte, TagLen)...),
+		"later, shorter than a tag": append(Header{Sealed: true, Seq: 1}.Append(nil), 1, 2),
+		"later, too long":           append(Header{Sealed: true, Seq: 1}.Append(nil), make([]byte, MaxData+TagLen+1)...),
+	} {
+		if _, _, err := Parse(p); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	many := SealBlock{Wraps: make([][]byte, MaxReaders+1)}
+	for i := range many.Wraps {
+		many.Wraps[i] = make([]byte, WrapLen)
+	}
+	if _, _, err := Parse(append(many.Append(h.Append(nil)), make([]byte, TagLen)...)); err == nil {
+		t.Error("17 readers: accepted")
+	}
+}
+
+func TestGreeting(t *testing.T) {
+	g := Greeting{SealedOnly: true, MaxAge: 144}
+	g.Challenge[0] = 7
+	b := g.Append(nil)
+	if len(b) != GreetingLen {
+		t.Fatalf("%d bytes", len(b))
+	}
+	got, err := ReadGreeting(bytes.NewReader(b))
+	if err != nil || got != g {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for name, mut := range map[string]func([]byte){
+		"magic":   func(b []byte) { b[0] = 'X' },
+		"version": func(b []byte) { b[8] = 2 },
+		"flags":   func(b []byte) { b[9] = 2 },
+	} {
+		c := append([]byte(nil), b...)
+		mut(c)
+		if _, err := ReadGreeting(bytes.NewReader(c)); !errors.Is(err, ErrFrame) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := ReadGreeting(bytes.NewReader(b[:10])); !errors.Is(err, ErrFrame) {
+		t.Errorf("short: %v", err)
 	}
 }

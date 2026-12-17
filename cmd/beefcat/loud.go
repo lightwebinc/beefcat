@@ -38,9 +38,11 @@ func headline(c verify.Code) string {
 	case recv.RefusedStale:
 		return "POSTAGE TOO OLD, OR NOT DEEP ENOUGH IN THE CHAIN"
 	case recv.RefusedReplay:
-		return "REPLAY: THIS DATA WAS ACCEPTED BEFORE"
+		return "REPLAY: SENT BEFORE, OR NOT SENT TO YOU NOW"
 	case recv.RefusedUntrusted:
 		return "UNTRUSTED SENDER"
+	case recv.RefusedSealed:
+		return "SEALED, AND NOT TO YOU"
 	}
 	return "CORRUPT OR ALTERED: NOT A VALID CARRIER"
 }
