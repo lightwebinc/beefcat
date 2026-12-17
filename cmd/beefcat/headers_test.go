@@ -40,9 +40,15 @@ func (r *rig) lagging(t *testing.T, n uint32) string {
 func TestASourceBehindIsNoVerdict(t *testing.T) {
 	r := newRig(t, 1)
 	s := r.stream([]byte("fresh"))
-	code, out, e := cat(t, s, "verify", "-network", "regtest", "-headers", r.lagging(t, 1), "-k", r.key)
-	if code != exitError || len(out) != 0 || strings.Contains(e, "REFUSED") || !strings.Contains(e, "has not reached that height") {
-		t.Fatalf("exit %d\n%s", code, e)
+	// One block behind, and far behind: a stalled source is no better
+	// placed to call postage forged than a slow one.
+	at := r.chain.Height() // the postage's block
+	for _, by := range []uint32{1, 10} {
+		r.mine(5)
+		code, out, e := cat(t, s, "verify", "-network", "regtest", "-headers", r.lagging(t, r.chain.Height()-at+by), "-k", r.key)
+		if code != exitError || len(out) != 0 || strings.Contains(e, "REFUSED") || !strings.Contains(e, "has not reached that height") {
+			t.Fatalf("%d behind: exit %d\n%s", by, code, e)
+		}
 	}
 	// Once it catches up, the same stream verifies.
 	if code, _, e := cat(t, s, "verify", "-network", "regtest", "-headers", r.url, "-k", r.key); code != 0 {
@@ -106,13 +112,21 @@ func TestTipRange(t *testing.T) {
 	ver := func(args ...string) (int, []byte, string) {
 		return cat(t, s, append([]string{"verify", "-network", "regtest", "-k", r.key, "-headers", r.url, "-headers", low, "-headers-agree", "1"}, args...)...)
 	}
-	if code, _, e := ver("-min-conf", "3"); code != 0 {
-		t.Fatalf("-min-conf 3: exit %d\n%s", code, e)
+	// Both tips agree the postage passes, or that it fails.
+	if code, _, e := ver("-min-conf", "3", "-max-age", "3"); code != 0 {
+		t.Fatalf("both pass: exit %d\n%s", code, e)
 	}
-	code, out, e := ver("-min-conf", "4")
+	code, out, e := ver("-min-conf", "5")
 	refused(t, "REFUSED-STALE", code, out, e)
-	code, out, e = ver("-max-age", "2")
+	code, out, e = ver("-max-age", "1")
 	refused(t, "REFUSED-STALE", code, out, e)
+	// The tips put it on both sides of the limit: no verdict, either way.
+	for _, f := range [][]string{{"-min-conf", "4"}, {"-max-age", "2"}} {
+		code, out, e := ver(f...)
+		if code != exitError || len(out) != 0 || strings.Contains(e, "REFUSED") || !strings.Contains(e, "tips differ") {
+			t.Fatalf("%v: exit %d\n%s", f, code, e)
+		}
+	}
 }
 
 // stand is a tracker with given roots and a tip, for the chain check.
@@ -187,14 +201,38 @@ func TestDiscover(t *testing.T) {
 	}
 	good := chaintracksAt(t, header900000)
 	env := func(v string) func(string) string { return func(string) string { return v } }
-	spec, skipped := discover(context.Background(), "main", env(good.URL))
-	if spec != "arcade:"+good.URL || len(skipped) != 0 {
-		t.Fatalf("%q %v", spec, skipped)
+	nobody := func(int) (bool, string) { return false, "" }
+	s, skipped := discover(context.Background(), "main", env(good.URL), nobody)
+	if s == nil || s.spec != "arcade:"+good.URL || len(skipped) != 0 {
+		t.Fatalf("%v %v", s, skipped)
 	}
 	// The same host's source is not one for test: it is skipped, and why.
-	spec, skipped = discover(context.Background(), "test", env(good.URL))
-	if strings.Contains(spec, good.URL) || len(skipped) == 0 || !strings.Contains(skipped[0], "follows another chain") {
-		t.Fatalf("%q %v", spec, skipped)
+	s, skipped = discover(context.Background(), "test", env(good.URL), nobody)
+	if s != nil || len(skipped) == 0 || !strings.Contains(skipped[0], "follows another chain") {
+		t.Fatalf("%v %v", s, skipped)
+	}
+	// The loopback port is looked at only when its owner is taken.
+	_, skipped = discover(context.Background(), "main", env(""), func(int) (bool, string) { return false, "run by account 1234" })
+	if len(skipped) != 1 || !strings.Contains(skipped[0], "1234") {
+		t.Fatalf("%v", skipped)
+	}
+}
+
+func TestListenerOwner(t *testing.T) {
+	const table = `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:1F9A 00000000:0000 0A 00000000:00000000 00:00000000 00000000   997        0 1 1 0 100 0 0 10 0
+   1: 0100007F:1F9B 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 1 1 0 100 0 0 10 0
+   2: 0A00000F:1F9C 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0
+   3: 0100007F:1F9D 0100007F:9000 01 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0
+`
+	for _, c := range []struct {
+		port, uid int
+		ok        bool
+	}{{8090, 997, true}, {8091, 1001, true}, {8092, 0, false}, {8093, 0, false}, {8094, 0, false}} {
+		uid, ok := listener(table, c.port)
+		if ok != c.ok || uid != c.uid {
+			t.Errorf("port %d: %d %v", c.port, uid, ok)
+		}
 	}
 }
 

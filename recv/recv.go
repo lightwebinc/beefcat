@@ -387,18 +387,33 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 			}
 			// A block the source proved and does not yet count in its tip
 			// is taken as the tip.
-			if tip > c.height {
-				age = tip - c.height
+			ageAt := func(t uint32) uint32 {
+				if t > c.height {
+					return t - c.height
+				}
+				return 0
 			}
-			conf := uint64(1)
-			if lowTip > c.height {
-				conf += uint64(lowTip - c.height)
+			age = ageAt(tip)
+			// Sources whose tips put the postage on both sides of a limit
+			// disagree, and that is no verdict: a lagging source must not
+			// refuse postage, and a lying one must not admit it.
+			split := func(what string) (Summary, error) {
+				if err := flush(); err != nil {
+					return s, err
+				}
+				return s, fmt.Errorf("carrier %d: the header sources' tips differ, %d to %d, and funding transaction %s mined at height %d is %s at one and not at the other: no verdict", n, lowTip, tip, c.tree, c.height, what)
 			}
-			if conf < uint64(o.MinConf) {
-				return refuse(RefusedStale, "funding transaction %s was mined at height %d and has %d confirmation(s) at tip %d, fewer than the %d you require: its postage is not deep enough yet", c.tree, c.height, conf, lowTip, o.MinConf)
+			if o.MinConf > 1 && uint64(ageAt(lowTip))+1 < uint64(o.MinConf) {
+				if uint64(age)+1 >= uint64(o.MinConf) {
+					return split(fmt.Sprintf("%d confirmation(s) deep", o.MinConf))
+				}
+				return refuse(RefusedStale, "funding transaction %s was mined at height %d and has %d confirmation(s) at tip %d, fewer than the %d you require: its postage is not deep enough yet", c.tree, c.height, age+1, tip, o.MinConf)
 			}
 			if o.MaxAge > 0 && age > o.MaxAge {
-				return refuse(RefusedStale, "funding transaction %s was mined at height %d, %d block(s) below tip %d, and you take postage no older than %d: its postage is too old", c.tree, c.height, age, tip, o.MaxAge)
+				if ageAt(lowTip) <= o.MaxAge {
+					return split(fmt.Sprintf("within %d block(s) of the tip", o.MaxAge))
+				}
+				return refuse(RefusedStale, "funding transaction %s was mined at height %d, %d block(s) below tip %d, and you take postage no older than %d: its postage is too old", c.tree, c.height, ageAt(lowTip), lowTip, o.MaxAge)
 			}
 		}
 		if c.retracted != nil {

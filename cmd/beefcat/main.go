@@ -106,6 +106,7 @@ type global struct {
 	// so one is looked for on this host; found is the one taken.
 	headersDefault bool
 	found          string
+	foundSrc       *source
 }
 
 func (g *global) say(format string, args ...any) {

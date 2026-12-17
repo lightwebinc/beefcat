@@ -156,7 +156,7 @@ What they do not do:
 | --- | --- |
 | Age is the postage's, not the data's | A sender can sign on postage at any time, before it is mined or long after, and inside the limit an old stream is as young as a new one. Only the record refuses it |
 | The record is this receiver's | A stream one receiver took still verifies at another whose record is empty. Nothing in a carrier names who it is for |
-| The tip comes from your header sources | With one source, a source that understates its tip makes old postage look young. With several, age is measured from the highest tip: see below |
+| The tip comes from your header sources | With one source, a source that understates its tip makes old postage look young. With several, tips that put it on both sides of the limit are no verdict: see below |
 
 ## Pinning the sender
 
@@ -217,8 +217,9 @@ What it checks of a source's answers:
 | --- | --- |
 | The chain check: before first use, the source holds the network's root at height 900,000 (on regtest, neither public network's block 1) | A source on another network, whose answers would read as forgeries |
 | Each header comes back whole, hashes to itself, meets its own target and, on mainnet, a floor well below real difficulty | A source that makes up a root: a forged header costs a mined block's work at the floor. A source that answers only roots (a plain URL) is taken at its word |
-| A source that has not reached the proof's block, by up to six blocks, is no verdict | A service one block behind calling fresh postage forged |
+| A proof naming a block above a source's tip is no verdict from it, however far above | A service behind or stalled calling fresh postage forged |
 | With several sources, N must agree and none may hold another root | One source, or the path to it, deciding alone |
+| A local service found by itself is taken only when a system account or you runs it | Another user on the host answering for you |
 
 What a source you run adds is the chain: `bheaderd` links every header to
 its parent, holds each to the exact difficulty rule and its release's
@@ -229,9 +230,9 @@ it once for every program on the host, and a one-shot command should not
 fetch 78 MB of headers.
 
 The tip that `-max-age` and `-min-conf` measure against comes from the same
-sources: age from the highest tip, confirmations from the lowest. A source
-that misreports its tip can refuse postage that should pass, and cannot
-admit postage that should not.
+sources. When their tips put the postage on both sides of a limit, there is
+no verdict. With one source, a source that understates its tip still makes
+old postage look young: give several.
 
 A header source that fails, rather than answering no, gives no verdict.
 A proof naming a block the source will not answer for at all can

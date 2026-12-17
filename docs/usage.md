@@ -319,11 +319,16 @@ same host it answers in a few milliseconds.
 
 **Found on this host.** With no `-headers` and none recorded in the home,
 beefcat looks for a header service before it falls back to WhatsOnChain:
-the one an overlay host names in `OVERLAY_CHAIN_TRACKER_URL`, then
-`127.0.0.1:8090`, each read as `arcade:URL`. One is taken only if it passes
-the chain check below; one that does not is named in a note and passed
-over. `beefcat init` records a header source only when one was given, so a
-home with none goes on looking at each run.
+the one the operator names in `OVERLAY_CHAIN_TRACKER_URL`, then
+`127.0.0.1:8090`, each read as `arcade:URL`. Port 8090 is looked at only on
+a system with `/proc/net/tcp` (Linux), and only when the program listening
+on it runs as a system account (id 999 or below) or as you: any user can
+bind that port, and a service found this way is trusted alone. Either one is
+taken only if it passes the chain check below; one that does not is named
+in a note and passed over. A service found this way is the only source, so
+on testnet, where headers carry no floor of work, name your sources.
+`beefcat init` records a header source only when one was given, so a home
+with none goes on looking at each run.
 
 **The chain check.** Before a source is used, it is asked for the root at
 height 900,000, and on `-network main` or `test` must hold that network's
@@ -337,21 +342,29 @@ when one source is given):
 
 | The sources | Verdict |
 | --- | --- |
-| N hold the proof's root, none holds another | it passes |
-| N hold another root, none holds the proof's | `REFUSED-BUMP` |
-| They disagree, or fewer than N answer | no verdict, exit 1, each source's answer named |
+| At least N hold the proof's root, none holds another | it passes |
+| At least N hold another root, none holds the proof's | `REFUSED-BUMP` |
+| Some hold the proof's root and some another, whatever N | no verdict, exit 1, each source's answer named |
+| Fewer than N answer either way | no verdict, exit 1 |
 
-A source that lies can then stop a verdict; it cannot make one unless N
-sources tell the same lie and no source that holds that block tells the
-truth. `-max-age` is measured from the highest tip the sources give and
-`-min-conf` from the lowest, so a misreported tip refuses postage and never
-admits it. `fund`, `sweep`, `withdraw`, `status -age` and a send's
-`-max-age` use the first source.
+A source that fails, or has not reached the block, counts as neither. So
+with `-headers-agree 1`, one source holding the root and the rest down
+passes. A source that lies can stop a verdict; it can make one only when
+it is at least N sources, with no source that holds that block answering
+otherwise. One source, or N of 1, is only as honest as that source.
 
-**A source behind.** A source that has not reached a proof's block, by up
-to six blocks, gives no verdict, never a refusal: fresh postage is not
-called forged because a service is a block behind. A proof that names a
-block further above every source's tip names no block, and is refused.
+`-max-age` and `-min-conf` are measured against each tip the sources give.
+When the highest and lowest tips put the postage on both sides of your
+limit, the sources disagree, and that is no verdict: a lagging source
+cannot refuse postage, and one that misreports its tip cannot admit it
+alone. `fund`, `sweep`, `withdraw`, `status -age` and a send's `-max-age`
+use the first source.
+
+**A source behind.** A proof naming a block above a source's tip gets no
+verdict from it, never a refusal, however far above: from one source, a
+block that does not exist and a source that is behind or stalled look the
+same, and fresh postage must not be called forged. The data is not written
+either way. `beefcat headers` shows each source's tip.
 
 `beefcat headers` asks each source for its chain check and tip, and how
 long each takes:
@@ -367,11 +380,13 @@ source   woc:main
 source   arcade:http://127.0.0.1:8090
   dialect  arcade
   work     checked here
-  chain    main (checked in 0s)
+  chain    main (checked in 1ms)
   tip      980261 (in 0s)
 
 agree    2 of 2
 ```
+
+It exits 1 when any source cannot be used.
 
 ### What talks to the network
 

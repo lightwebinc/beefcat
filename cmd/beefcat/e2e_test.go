@@ -705,9 +705,11 @@ func TestForgedProof(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Above every tip, a block that does not exist and a source that
+		// is behind look the same: no verdict, and nothing written.
 		code, out, e := r.verify(join(bad), "-k", r.key)
-		if out = refused(t, "REFUSED-BUMP", code, out, e); len(out) != 0 {
-			t.Fatal("data under a proof for a missing block was written")
+		if code != exitError || len(out) != 0 || !strings.Contains(e, "or that block does not exist") {
+			t.Fatalf("exit %d\n%s", code, e)
 		}
 	})
 }
