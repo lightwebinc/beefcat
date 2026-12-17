@@ -156,7 +156,7 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 	// postage is, is told against the header source's tip.
 	minHeight, old := uint32(0), ""
 	if maxAge > 0 {
-		hc, err := g.headerClient()
+		hc, err := g.headerClient(ctx)
 		if err != nil {
 			return 0, err
 		}
@@ -339,7 +339,12 @@ func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle tim
 	defer func() { _ = ln.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
-	g.say("listening on %s; proofs are checked against %s", ln.Addr(), g.cfg.Headers)
+	// The header sources are checked while the socket is bound, so a
+	// listener that could reach no verdict says so before anyone sends.
+	if err := rd.src.usable(ctx); err != nil {
+		return 0, err
+	}
+	g.say("listening on %s; proofs are checked against %s", ln.Addr(), rd.src)
 	conn, err := ln.Accept()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -422,6 +427,7 @@ func cmdVerify(ctx context.Context, g *global, args []string) (int, error) {
 // and where verified data goes.
 type reader struct {
 	g    *global
+	src  *sources
 	opts recv.Options
 	save string
 	seen *seen.Log
@@ -447,7 +453,7 @@ func (rd *reader) close() {
 }
 
 func (g *global) reader(ctx context.Context, rf recvFlags) (*reader, error) {
-	hc, err := g.headerClient()
+	hc, err := g.tracker(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +467,7 @@ func (g *global) reader(ctx context.Context, rf recvFlags) (*reader, error) {
 	if rf.minConf > 1<<31 {
 		return nil, usage("-min-conf %d: too many", rf.minConf)
 	}
-	rd := &reader{g: g, opts: recv.Options{Headers: hc, Trusted: rf.keys, MaxAge: uint32(rf.maxAge), MinConf: uint32(rf.minConf)}, save: rf.save} //nolint:gosec // bounded above
+	rd := &reader{g: g, src: hc, opts: recv.Options{Headers: hc, Trusted: rf.keys, MaxAge: uint32(rf.maxAge), MinConf: uint32(rf.minConf)}, save: rf.save} //nolint:gosec // bounded above
 	if rf.unspent {
 		chain, err := g.chain(hc)
 		if err != nil {
@@ -594,7 +600,7 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 			replay = "every funding output new to your record, and now in it"
 		}
 		_, _ = fmt.Fprintf(g.stderr, "beefcat: %s %d carrier(s), %d bytes in %s\n  sender      %s (%s)\n  stream      %x\n  postage     funding transaction %s, mined at height %d\n  headers     %s\n  retraction  %s\n  age         %s\n  replay      %s\n",
-			verify.Verified, s.Carriers, s.Bytes, el.Round(time.Millisecond), who, pin, s.Stream, s.Tree, s.Height, g.cfg.Headers, retract, age, replay)
+			verify.Verified, s.Carriers, s.Bytes, el.Round(time.Millisecond), who, pin, s.Stream, s.Tree, s.Height, rd.src, retract, age, replay)
 	}
 	age, replay := "not-checked", "not-checked"
 	if s.AgeChecked {

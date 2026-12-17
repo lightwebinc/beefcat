@@ -10,6 +10,7 @@ beefcat [flags] HOST PORT          send standard input to HOST:PORT
 beefcat [flags] -o FILE            write the stream to FILE (- is standard output)
 beefcat [flags] -l [ADDR:]PORT     receive one stream, verify it, write it to standard output
 beefcat verify [flags] [FILE]      verify a stream from FILE or standard input
+beefcat headers                    check the header sources: network, tip, speed
 
 beefcat init                       create the sender's home and identity
 beefcat fund                       mine postage: funding outputs for carriers
@@ -286,7 +287,7 @@ box that charges for delivery is refused, not paid.
 
 | Setting | Flag | Default on main and test | What it is |
 | --- | --- | --- | --- |
-| headers | `-headers` | `woc:<network>` | the header source every proof is checked against: `woc:main`, `woc:test`, `chaintracks:URL`, `bhs:URL` (a block-headers-service), `arcade:URL`, or a URL serving `/v1/root/<height>` and `/v1/tip`. A host that runs `bheaderd` uses it: `http://127.0.0.1:8090`, for the network that `bheaderd` follows |
+| headers | `-headers` | one found on this host, else `woc:<network>` | the header sources every proof is checked against: see [Header sources](#header-sources) |
 | chain | `-chain` | `woc:<network>` | the chain view, for importing a payment, waiting for a block, and `-unspent`: `woc:main`, `woc:test`, `asset:URL` (a node) |
 | settle | `-settle` | `arcade:<network>` | where funding trees and sweeps are broadcast: `arcade:main`, `arcade:test`, `arcade:URL`, `arc:URL`, `rpc:URL` |
 
@@ -295,11 +296,97 @@ A receiver with no home uses the defaults for `-network` (default
 `main`), or what its flags say. Network `regtest` has no defaults: name
 every source, or use `init -devchain URL`.
 
-The header source is the one thing a receiver trusts, and beefcat asks
-one source for one header at a time, with no chain of its own. A public
-service is a reasonable start; a header service you run is the stronger
-choice, for the reasons in
-[verification.md](verification.md#how-far-the-header-check-goes).
+### Header sources
+
+A receiver's verdict rests on its header sources. beefcat keeps no chain of
+its own and names no header software: a source is anything that speaks one
+of these dialects.
+
+| Specification | What it is | Work checked |
+| --- | --- | --- |
+| `woc:main`, `woc:test` | the public WhatsOnChain API | yes |
+| `arcade:URL` | chaintracks v2 routes under `URL/chaintracks/v2` that answer bare values: a header daemon such as `bheaderd`, or an Arcade installation's header server | yes |
+| `chaintracks:URL` | a chaintracks v2 service that answers in a status envelope | yes |
+| `bhs:URL` | a block-headers-service (`/api/v1` is added to a URL with no path) | yes |
+| `wallet:URL` | a BRC-100 wallet's HTTP interface: the headers the wallet follows | yes |
+| a plain URL | routes that answer `/v1/root/<height>` and `/v1/tip`: an overlay bridge, or a header daemon's native routes | no: a root is taken at its word |
+
+"Work checked" means each header comes back whole and beefcat hashes it and
+holds it to its own target and, on mainnet, a floor. A header service that
+keeps its own chain (linked, at the exact difficulty, the most work among
+several sources, as `bheaderd` does) is the strongest source, and on the
+same host it answers in a few milliseconds.
+
+**Found on this host.** With no `-headers` and none recorded in the home,
+beefcat looks for a header service before it falls back to WhatsOnChain:
+the one the operator names in `OVERLAY_CHAIN_TRACKER_URL`, then
+`127.0.0.1:8090`, each read as `arcade:URL`. Port 8090 is looked at only on
+a system with `/proc/net/tcp` (Linux), and only when the program listening
+on it runs as a system account (id 999 or below) or as you: any user can
+bind that port, and a service found this way is trusted alone. Either one is
+taken only if it passes the chain check below; one that does not is named
+in a note and passed over. A service found this way is the only source, so
+on testnet, where headers carry no floor of work, name your sources.
+`beefcat init` records a header source only when one was given, so a home
+with none goes on looking at each run.
+
+**The chain check.** Before a source is used, it is asked for the root at
+height 900,000, and on `-network main` or `test` must hold that network's
+(the two differ there; the genesis root does not). On `regtest` it must not
+hold either public network's block 1. A source that fails is not used: on
+a network it does not follow, its answers would be read as forgeries.
+
+**Several sources.** Repeat `-headers`, or separate sources with commas.
+Then `-headers-agree N` of them must give the same answer (default 2; 1
+when one source is given):
+
+| The sources | Verdict |
+| --- | --- |
+| At least N hold the proof's root, none holds another | it passes |
+| At least N hold another root, none holds the proof's | `REFUSED-BUMP` |
+| Some hold the proof's root and some another, whatever N | no verdict, exit 1, each source's answer named |
+| Fewer than N answer either way | no verdict, exit 1 |
+
+A source that fails, or has not reached the block, counts as neither. So
+with `-headers-agree 1`, one source holding the root and the rest down
+passes. A source that lies can stop a verdict; it can make one only when
+it is at least N sources, with no source that holds that block answering
+otherwise. One source, or N of 1, is only as honest as that source.
+
+`-max-age` and `-min-conf` are measured against each tip the sources give.
+When the highest and lowest tips put the postage on both sides of your
+limit, the sources disagree, and that is no verdict: a lagging source
+cannot refuse postage, and one that misreports its tip cannot admit it
+alone. `fund`, `sweep`, `withdraw`, `status -age` and a send's `-max-age`
+use the first source.
+
+**A source behind.** A proof naming a block above a source's tip gets no
+verdict from it, never a refusal, however far above: from one source, a
+block that does not exist and a source that is behind or stalled look the
+same, and fresh postage must not be called forged. The data is not written
+either way. `beefcat headers` shows each source's tip.
+
+`beefcat headers` asks each source for its chain check and tip, and how
+long each takes:
+
+```console
+$ beefcat headers -headers woc:main -headers arcade:http://127.0.0.1:8090
+source   woc:main
+  dialect  whatsonchain
+  work     checked here
+  chain    main (named by the source)
+  tip      980261 (in 311ms)
+
+source   arcade:http://127.0.0.1:8090
+  dialect  arcade
+  work     checked here
+  chain    main (checked in 1ms)
+  tip      980261 (in 0s)
+
+agree    2 of 2
+```
+
+It exits 1 when any source cannot be used.
 
 ### What talks to the network
 
@@ -307,7 +394,7 @@ choice, for the reasons in
 | --- | --- |
 | send | the far end only |
 | send with `-max-age` | also the header source, once, for its tip |
-| receive, `verify` | the far end; the header source, at most once per carrier |
+| receive, `verify` | the far end; each header source, once for its chain check and at most once per carrier; with none named, a header service on this host first |
 | receive with `-max-age` or `-min-conf` | also the header source's tip, once per stream |
 | receive with `-unspent` | also the chain view, once per carrier |
 | `fund`, `sweep`, `withdraw` | the header source, the chain view and the settlement leg |
@@ -335,16 +422,19 @@ of 144 blocks, a day, the table below is a daily cost.
 
 A funding tree is one mined transaction of about 190 bytes plus 58 bytes
 per output. Each output holds one satoshi. At the network's rate of 100
-satoshis per 1,000 bytes, with a 100 satoshi minimum:
+satoshis per 1,000 bytes, rounded up, with a 20 satoshi minimum, plus the
+satoshi each output holds:
 
 | Outputs | Data at 4 MiB a carrier | Transaction | Cost |
 | --- | --- | --- | --- |
-| 1 | 4 MiB | 249 bytes | 101 satoshis |
+| 1 | 4 MiB | 249 bytes | 26 satoshis |
 | 64 | 256 MiB | 3,904 bytes | 455 satoshis |
 | 256 | 1 GiB | 15,042 bytes | 1,761 satoshis |
 | 1,023 | 4 GiB | 59,528 bytes | 6,976 satoshis |
 
-Measured on a local chain at that rate. Cost is per carrier, not per
+The larger trees were measured on a local chain at that rate; the
+one-output tree is that rate applied to its size, 25 satoshis of fee.
+Cost is per carrier, not per
 byte: a thousand one-line messages cost as much postage as 4 GiB.
 
 ## Limits

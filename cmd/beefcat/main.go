@@ -18,8 +18,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
+
 	"github.com/lightwebinc/bcommon/guard"
-	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/nodeapi"
 
 	"github.com/lightwebinc/beefcat/internal/home"
@@ -56,6 +57,7 @@ const usageText = `beefcat: netcat for the BEEF data carrier, with SPV
   beefcat [flags] -o FILE            write the stream to FILE (- is standard output)
   beefcat [flags] -l [ADDR:]PORT     receive one stream, verify it, write it to standard output
   beefcat verify [flags] [FILE]      verify a stream from FILE or standard input
+  beefcat headers                    check the header sources: network, tip, speed
 
   beefcat init                       create the sender's home and identity
   beefcat fund                       mine postage: funding outputs for carriers
@@ -96,7 +98,15 @@ type global struct {
 	// lease is -take-lease and -host-id: how the home's lease is taken
 	lease home.Lease
 	// set by the common flags, applied over the home's settings
-	fNetwork, fHeaders, fChain, fSettle, fRPC string
+	fNetwork, fChain, fSettle, fRPC string
+	fHeaders                        specList
+	// fAgree is -headers-agree: how many header sources must agree.
+	fAgree int
+	// headersDefault is set when no header source was given or recorded,
+	// so one is looked for on this host; found is the one taken.
+	headersDefault bool
+	found          string
+	foundSrc       *source
 }
 
 func (g *global) say(format string, args ...any) {
@@ -115,7 +125,8 @@ func (g *global) flagSet(name, help string) *flag.FlagSet {
 	}
 	fs.StringVar(&g.home, "home", defaultHome(), "the sender's home directory (BEEFCAT_HOME)")
 	fs.StringVar(&g.fNetwork, "network", "", "main, test or regtest (default: the home's, else main)")
-	fs.StringVar(&g.fHeaders, "headers", "", "header source every proof is checked against: woc:main, woc:test, chaintracks:URL, bhs:URL, arcade:URL, or a URL serving /v1/root and /v1/tip (default: the home's, else woc:<network>)")
+	fs.Var(&g.fHeaders, "headers", "header source every proof is checked against; repeat, or separate with commas, for several: woc:main, woc:test, chaintracks:URL, bhs:URL, arcade:URL, wallet:URL, or a URL serving /v1/root and /v1/tip (default: the home's, else a header service found on this host, else woc:<network>)")
+	fs.IntVar(&g.fAgree, "headers-agree", 0, "how many header sources must give the same answer (default: 2, or 1 when one is given)")
 	fs.StringVar(&g.fChain, "chain", "", "chain view for transactions, proofs and spends: woc:main, woc:test, asset:URL (default: the home's, else woc:<network>)")
 	fs.StringVar(&g.lease.HostID, "host-id", os.Getenv("BEEFCAT_HOST_ID"), "this host's identity for the home's lease, for a host with no lasting identity of its own (a container); keep it the same across restarts (BEEFCAT_HOST_ID)")
 	fs.BoolVar(&g.lease.Take, "take-lease", false, "move the home's lease to this host: once, after nothing on the host that holds it uses the home")
@@ -174,8 +185,8 @@ func (g *global) resolve() error {
 		// Another network's defaults, not the home's sources.
 		cfg = home.Config{Network: g.fNetwork}
 	}
-	if g.fHeaders != "" {
-		cfg.Headers = g.fHeaders
+	if len(g.fHeaders) > 0 {
+		cfg.Headers = g.fHeaders.String()
 	}
 	if g.fChain != "" {
 		cfg.Chain = g.fChain
@@ -186,7 +197,9 @@ func (g *global) resolve() error {
 	if g.fRPC != "" {
 		cfg.RPC = g.fRPC
 	}
+	given := cfg.Headers != ""
 	cfg.Defaults()
+	g.headersDefault = !given && (cfg.Network == "main" || cfg.Network == "test")
 	switch cfg.Network {
 	case "main", "test", "regtest":
 	default:
@@ -198,30 +211,8 @@ func (g *global) resolve() error {
 
 var errHelp = errors.New("help")
 
-// headerClient is the header source every proof is checked against.
-func (g *global) headerClient() (*headers.Client, error) {
-	if g.cfg.Headers == "" {
-		return nil, usage("no header source: set -headers (network %s has no public one)", g.cfg.Network)
-	}
-	kind, _, implied, err := headers.Parse(g.cfg.Headers)
-	if err != nil {
-		return nil, usage("headers %q: %v", g.cfg.Headers, err)
-	}
-	if kind == headers.WhatsOnChain && implied != g.cfg.Network {
-		return nil, usage("header source %s is the %s network but network is %s", g.cfg.Headers, implied, g.cfg.Network)
-	}
-	c, err := headers.NewSource(g.cfg.Headers)
-	if err != nil {
-		return nil, usage("headers %q: %v", g.cfg.Headers, err)
-	}
-	if c.Kind != headers.Native {
-		c.Network = g.cfg.Network
-	}
-	return c, nil
-}
-
 // chain is the chain view, every proof it answers checked against hc.
-func (g *global) chain(hc *headers.Client) (*nodeapi.Sources, error) {
+func (g *global) chain(hc chaintracker.ChainTracker) (*nodeapi.Sources, error) {
 	if g.cfg.Chain == "" {
 		return nil, usage("no chain view: set -chain to asset:<node URL> (network %s has no public one)", g.cfg.Network)
 	}
@@ -300,6 +291,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr *os
 		err = cmdWithdraw(ctx, g, args[1:])
 	case "verify":
 		code, err = cmdVerify(ctx, g, args[1:])
+	case "headers":
+		code, err = cmdHeaders(ctx, g, args[1:])
 	default:
 		code, err = cmdCat(ctx, g, args)
 	}

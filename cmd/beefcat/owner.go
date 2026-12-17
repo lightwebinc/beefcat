@@ -125,7 +125,7 @@ func cmdInit(_ context.Context, g *global, args []string) error {
 	}
 	if *dev != "" {
 		u := strings.TrimRight(*dev, "/")
-		g.fNetwork, g.fHeaders, g.fChain, g.fSettle, g.fRPC = "regtest", u, "asset:"+u, "rpc:"+u+"/rpc", u+"/rpc"
+		g.fNetwork, g.fHeaders, g.fChain, g.fSettle, g.fRPC = "regtest", specList{u}, "asset:"+u, "rpc:"+u+"/rpc", u+"/rpc"
 		if err := g.resolve(); err != nil {
 			return err
 		}
@@ -155,7 +155,13 @@ func cmdInit(_ context.Context, g *global, args []string) error {
 	if err := os.Chmod(g.home, 0o700); err != nil {
 		return err
 	}
-	if err := home.SaveConfig(g.home, g.cfg); err != nil {
+	// A header source that was not given is not recorded: each run then
+	// looks for one on its host, which may change.
+	saved := g.cfg
+	if g.headersDefault {
+		saved.Headers = ""
+	}
+	if err := home.SaveConfig(g.home, saved); err != nil {
 		return err
 	}
 	e.Mainnet = g.cfg.Network == "main"
@@ -198,7 +204,7 @@ func cmdStatus(ctx context.Context, g *global, args []string) error {
 	}
 	tip, haveTip := uint32(0), false
 	if *age {
-		hc, err := g.headerClient()
+		hc, err := g.headerClient(ctx)
 		if err != nil {
 			return err
 		}
@@ -285,7 +291,7 @@ func (t treeState) Adopt(tree funding.Tree) error {
 }
 
 func (g *global) engine(ctx context.Context, h *opened, wait time.Duration) (*engine, error) {
-	hc, err := g.headerClient()
+	hc, err := g.headerClient(ctx)
 	if err != nil {
 		return nil, err
 	}
