@@ -178,7 +178,7 @@ fund address from your own wallet, then import that payment:
 | --- | --- |
 | `-txid TXID` | import a mined payment, read from the chain view and checked against the header source |
 | `-beef FILE` | import a mined payment as the BEEF your wallet hands over, binary or hex, with no lookup; `-` is standard input |
-| `-wallet URL -sats S` | have a BRC-100 wallet pay S satoshis into the pool: its `createAction` pays the fund address (the wallet asks you to approve) and keeps its own change; beefcat imports the payment once mined. BSV Desktop: `json+http://127.0.0.1:3321`; a plain `http://` URL is the wallet wire. Loopback only |
+| `-wallet URL -sats S` | have a BRC-100 wallet pay S satoshis into the pool: its `createAction` pays the fund address (the wallet asks you to approve) and keeps its own change; beefcat imports the payment once mined, and when the wallet paid from change of its own not yet mined it reads the payment from the chain view after its block, asking a view that has not indexed the block yet again for up to five minutes. BSV Desktop: `json+http://127.0.0.1:3321`; a plain `http://` URL is the wallet wire. Loopback only |
 | `-coinbase` | mine coinbase to the fund address on a local chain. Coinbase: only on a regtest chain you run, for development and tests. It needs the node's JSON-RPC (`-rpc URL`, here or recorded by `init`) and an `asset:URL` chain view; `init -devchain` records both |
 
 `fund -n 0 -txid TXID` imports a payment and mints nothing.
