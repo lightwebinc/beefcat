@@ -43,7 +43,9 @@ ever stranded. The notice of a payment beefcat finds refused is marked so,
 and -redeliver refuses it, loudly: that payment is void.
 
 Without -sats, the largest coin in the pool is paid out whole, less the
-miner fee. Funding outputs already minted are postage, not coin: they are
+miner fee. The fee is the network rate on the payment's size (about 23
+sat), and change of 20 sat or more comes back to the pool; smaller change
+is added to the fee. Funding outputs already minted are postage, not coin: they are
 not withdrawn (see beefcat sweep).
 
 The payment is broadcast, then waited for up to -wait for the block that
@@ -89,6 +91,23 @@ func randomToken() string {
 		panic(err)
 	}
 	return base64.StdEncoding.EncodeToString(b[:])
+}
+
+// Sizes of a signed withdrawal, one P2PKH input, plus the two bytes the fee
+// loop allows the input's signature: with a change output, and without.
+const (
+	paymentSize      = 226 + 2
+	wholePaymentSize = 192 + 2
+)
+
+// paymentFees is what a withdrawal pays the miner under fees: with a change
+// output, and paying a coin whole.
+func paymentFees() (withChange, whole uint64, err error) {
+	if withChange, err = fees.For(paymentSize); err != nil {
+		return 0, 0, err
+	}
+	whole, err = fees.For(wholePaymentSize)
+	return withChange, whole, err
 }
 
 func cmdWithdraw(ctx context.Context, g *global, args []string) error {
@@ -182,8 +201,6 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 			return err
 		}
 	}
-	// The amount: what was asked, or the largest spendable coin less the fee.
-	fees := mint.DefaultFees
 	e, err := g.engine(ctx, h, *wait)
 	if err != nil {
 		return err
@@ -201,15 +218,22 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 			largest = o.Satoshis
 		}
 	}
-	pay, need := *sats, *sats+fees.Floor
+	// The amount: what was asked, or the largest spendable coin less the fee.
+	// A payment is one P2PKH input and a P2PKH output, with change when
+	// there is any; the sizes carry the fee loop's two bytes per input.
+	withChange, whole, err := paymentFees()
+	if err != nil {
+		return err
+	}
+	pay, need := *sats, *sats+withChange
 	if pay == 0 {
-		if largest <= fees.Floor {
-			return fmt.Errorf("the pool holds no coin larger than the %d sat fee (pool: %d output(s), %d sat)", fees.Floor, h.e.Pool.Count(), h.e.Pool.Balance())
+		if largest <= whole {
+			return fmt.Errorf("the pool holds no coin larger than the %d sat fee (pool: %d output(s), %d sat)", whole, h.e.Pool.Count(), h.e.Pool.Balance())
 		}
-		pay, need = largest-fees.Floor, largest
+		pay, need = largest-whole, largest
 	}
 	if need > largest {
-		return fmt.Errorf("the pool's largest coin is %d sat; %d sat and the %d sat fee do not fit in it", largest, pay, fees.Floor)
+		return fmt.Errorf("the pool's largest coin is %d sat; %d sat and the %d sat fee do not fit in it", largest, pay, withChange)
 	}
 	how := "a plain payment"
 	if n.Recipient != "" {

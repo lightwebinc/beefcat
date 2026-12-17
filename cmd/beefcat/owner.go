@@ -79,11 +79,20 @@ func (g *global) wallet() (*bwallet.Embedded, error) {
 	return e, nil
 }
 
+// fees is beefcat's fee schedule: the network rate of mint.DefaultFees,
+// capped at it, without its 100 satoshi padding. DefaultFees makes every
+// transaction pay at least 100 satoshis and gives change under 100 to the
+// miner; a 191-byte payment of 40 satoshis from a 150 satoshi coin then
+// paid 110 in fee and kept no change. Here the floor is what a 200-byte
+// transaction pays at the rate (20 satoshis), and change of 20 or more is
+// kept: change below it costs about as much to spend as it holds.
+var fees = mint.Fees{Rate: mint.DefaultFees.Rate, MaxRate: mint.DefaultFees.MaxRate, Floor: 20, Dust: 20}
+
 // treeCost is roughly what a funding tree of n outputs costs: each
 // output's satoshi and the miner fee on the tree's size.
 func treeCost(n int) uint64 {
 	size := 200 + 58*n
-	fee, err := mint.DefaultFees.For(size)
+	fee, err := fees.For(size)
 	if err != nil {
 		fee = uint64(size)
 	}
@@ -305,7 +314,7 @@ func (g *global) engine(ctx context.Context, h *opened, wait time.Duration) (*en
 	}}
 	e.payer = &producer.Payer{
 		Pool: h.e.Pool, Tip: tip, Keys: map[string]*bwallet.Signer{sg.IdentityHex(): sg},
-		Kept: kept, Settler: settler, Chain: chain, Fees: mint.DefaultFees,
+		Kept: kept, Settler: settler, Chain: chain, Fees: fees,
 		Timeout: wait, Poll: poll, Note: func(format string, args ...any) {
 			if !strings.HasPrefix(format, "funding tree published") {
 				g.say(format, args...)
@@ -823,7 +832,7 @@ func cmdSweep(ctx context.Context, g *global, args []string) error {
 		for i := range vouts {
 			vouts[i] = uint32(i) //nolint:gosec // at most 1023
 		}
-		fee, err := e.payer.TakeAtLeast(ctx, mint.DefaultFees.Floor+uint64(len(vouts))*15)
+		fee, err := e.payer.TakeAtLeast(ctx, fees.Floor+uint64(len(vouts))*15)
 		if err != nil {
 			return fmt.Errorf("sweep fee: %w (the sweep's miner fee comes from the pool: fund it with `beefcat fund -n 0 -txid <payment>`)", err)
 		}
@@ -832,7 +841,7 @@ func cmdSweep(ctx context.Context, g *global, args []string) error {
 			e.payer.GiveBack()
 			return err
 		}
-		tx, err = carrier.SweepAt(ctx, sg, sg.Originator, wire.Params, tree, vouts, fee.Tx, fee.Vout, fee.Unlocker, change, mint.DefaultFees)
+		tx, err = carrier.SweepAt(ctx, sg, sg.Originator, wire.Params, tree, vouts, fee.Tx, fee.Vout, fee.Unlocker, change, fees)
 		if err != nil {
 			e.payer.GiveBack()
 			return fmt.Errorf("sweep of tree %s: %w", id, err)
