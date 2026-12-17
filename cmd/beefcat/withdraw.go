@@ -25,8 +25,13 @@ import (
 )
 
 const withdrawHelp = `usage: beefcat withdraw [-sats N] [-messagebox URL] -yes TO
+       beefcat withdraw [-sats N] -wallet URL -yes
 
-Pay coin out of the home's pool. TO is one of:
+Pay coin out of the home's pool. With -wallet the payment goes to the
+BRC-100 wallet at URL (BSV Desktop: json+http://127.0.0.1:3321): a BRC-29
+payment to its own identity key, handed to it at once (internalizeAction),
+with no message box. The wallet keeps the coin, and its own change. TO is
+otherwise one of:
 
   an address               a plain payment to it
   an identity key          a BRC-29 payment only that key's wallet can spend,
@@ -67,6 +72,9 @@ type notice struct {
 	Prefix     string `json:"derivationPrefix,omitempty"`
 	Suffix     string `json:"derivationSuffix,omitempty"`
 	MessageBox string `json:"messageBox,omitempty"`
+	// Wallet is the BRC-100 wallet the payment is handed to directly
+	// (withdraw -wallet), in place of a message box.
+	Wallet string `json:"wallet,omitempty"`
 	// BeefHex is the payment as Atomic BEEF, with its proofs.
 	BeefHex   string `json:"beef"`
 	Delivered bool   `json:"delivered,omitempty"`
@@ -115,6 +123,7 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 	fs.StringVar(&g.fSettle, "settle", "", "settlement leg (default: the home's, else arcade:<network>)")
 	sats := fs.Uint64("sats", 0, "satoshis to pay; 0 pays the largest coin whole, less the fee")
 	box := fs.String("messagebox", "", "the recipient's message box server, for a payment to an identity key")
+	walletURL := fs.String("wallet", "", "pay the BRC-100 wallet at this URL and hand it the payment (BSV Desktop: json+http://127.0.0.1:3321)")
 	redeliver := fs.String("redeliver", "", "deliver again the notice of an earlier withdrawal, by its txid; spends nothing, and never delivers one the network refused")
 	yes := fs.Bool("yes", false, "actually pay; without it nothing is spent")
 	wait := fs.Duration("wait", 30*time.Minute, "how long to wait for the block that mines the payment")
@@ -145,8 +154,17 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 				"It will never be mined, so its notice names a payment that is void, and nothing was sent to "+n.MessageBox+". The notice stays in "+path+".")
 			return errors.New("withdraw: the network refused that payment; its notice is not delivered")
 		}
+		if *walletURL != "" && *box != "" {
+			return usage("-redeliver goes to one place: -wallet or -messagebox, not both")
+		}
+		if *walletURL != "" {
+			n.Wallet, n.MessageBox = *walletURL, ""
+		}
 		if *box != "" {
-			n.MessageBox = *box
+			n.Wallet, n.MessageBox = "", *box
+		}
+		if n.Wallet != "" {
+			return g.deliverNotice(ctx, sg, n, path)
 		}
 		// The notice's box, or the one given now, is held to the same rule
 		// as a new withdrawal's: nothing goes to a message box in the clear.
@@ -155,12 +173,24 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 		}
 		return g.deliverNotice(ctx, sg, n, path)
 	}
+	var dest *script.Script
+	var n notice
+	if *walletURL != "" {
+		if len(pos) != 0 || *box != "" {
+			return usage("-wallet pays the wallet itself: it takes no destination and no -messagebox")
+		}
+		key, err := walletIdentity(ctx, *walletURL)
+		if err != nil {
+			return err
+		}
+		pos = []string{key}
+		n.Wallet = *walletURL
+	}
 	if len(pos) != 1 {
-		return usage("withdraw [-sats N] [-messagebox URL] -yes TO (an address, an identity key, or a peerpay: link)")
+		return usage("withdraw [-sats N] [-messagebox URL] -yes TO (an address, an identity key, or a peerpay: link), or withdraw [-sats N] -wallet URL -yes")
 	}
 	to := pos[0]
-	var dest *script.Script
-	n := notice{To: to}
+	n.To = to
 	switch {
 	case strings.HasPrefix(to, "peerpay:"):
 		key, linkBox, err := peerpay.ParseURI(to)
@@ -186,11 +216,13 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 		}
 	}
 	if n.Recipient != "" {
-		if *box == "" {
-			return usage("a payment to an identity key needs its message box: -messagebox URL, or a peerpay: link that names one")
-		}
-		if err := peerpay.CheckBox(*box); err != nil {
-			return usage("%v", err)
+		if n.Wallet == "" {
+			if *box == "" {
+				return usage("a payment to an identity key needs its message box: -messagebox URL, or a peerpay: link that names one")
+			}
+			if err := peerpay.CheckBox(*box); err != nil {
+				return usage("%v", err)
+			}
 		}
 		if n.Recipient == sg.IdentityHex() {
 			return usage("that is this home's own identity key")
@@ -240,6 +272,9 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 	how := "a plain payment"
 	if n.Recipient != "" {
 		how = "a BRC-29 payment, delivered to its PeerPay inbox at " + n.MessageBox
+		if n.Wallet != "" {
+			how = "a BRC-29 payment, handed to the wallet at " + n.Wallet
+		}
 	}
 	if !*yes {
 		_, _ = fmt.Fprintf(g.stdout, "would pay %d sat to %s on network %s: %s\nnothing was spent; run again with -yes\n", pay, to, g.cfg.Network, how)
@@ -347,6 +382,9 @@ func (g *global) deliverNotice(ctx context.Context, w wallet.Interface, n notice
 	beef, err := hex.DecodeString(n.BeefHex)
 	if err != nil {
 		return fmt.Errorf("notice %s: %w", path, err)
+	}
+	if n.Wallet != "" {
+		return g.internalize(ctx, n, beef, path)
 	}
 	m, err := peerpay.Seal(ctx, w, "beefcat", n.Recipient, peerpay.NewToken(beef, n.Satoshis, n.Prefix, n.Suffix))
 	if err != nil {
