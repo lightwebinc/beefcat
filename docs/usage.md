@@ -84,7 +84,7 @@ been spent.
 | `-once` | off | with `-l`, take one connection and exit with its verdict, whatever it is |
 | `-recorded` | off | with `-l`, also take a stream made ahead of time (`-o`), which answers no challenge |
 | `-sealed` | off | with `-l`, take only sealed streams, and say so in the greeting |
-| `-sealed-ok` | off | take a sealed stream without opening it: check everything and write nothing |
+| `-sealed-ok` | off | take a sealed stream without opening it: check everything and write none of its data; a plain stream is written as usual |
 | `-wallet URL` | the home's key | the BRC-100 wallet that opens sealed streams; without one, the home's identity |
 | `-k KEY` | none | the sender's identity key; repeat, or separate several with commas. Any other sender is refused |
 | `-unspent` | off | also ask the chain view whether each funding output is spent by another transaction, and refuse data its sender retracted |
@@ -127,7 +127,10 @@ greeting, write it with `beefcat -o - | nc HOST PORT`, and receive with
 
 A sealed stream is opened with the receiver's identity: the home's key,
 or the wallet given with `-wallet`. A receiver that is not among its
-readers refuses it (`REFUSED-SEALED`, exit 4) and writes nothing.
+readers refuses it (`REFUSED-SEALED`, exit 4) and writes nothing. A wallet that does not answer
+within two minutes, every call together, is no verdict (exit 1): a
+receiver opens unattended, so grant its wallet the `beefcat seal`
+protocol ahead of time if the wallet asks before decrypting.
 
 ### init
 

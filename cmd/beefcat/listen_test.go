@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -178,6 +179,26 @@ func TestALiveStreamReplayedIsRefused(t *testing.T) {
 	}
 	if code, out, e := done(); code != exitRefused || len(out) != 0 || !strings.Contains(e, "another challenge") {
 		t.Fatalf("exit %d\n%s", code, e)
+	}
+}
+
+// A stream that starts after its first carrier is refused, even when the
+// carrier it starts with is the signed last one.
+func TestTheFrontCutOff(t *testing.T) {
+	r := newRig(t, 4)
+	s := r.stream(random(3000), "-chunk", "1K")
+	var frames [][]byte
+	for b := s[len(wire.Preamble):]; len(b) > 0; {
+		n := int(binary.BigEndian.Uint32(b))
+		frames, b = append(frames, b[:4+n]), b[4+n:]
+	}
+	if len(frames) != 3 {
+		t.Fatalf("%d frames", len(frames))
+	}
+	cut := append(append([]byte{}, wire.Preamble...), frames[2]...)
+	code, out, e := r.verify(cut, "-k", r.key)
+	if out = refused(t, "REFUSED-SEQ", code, out, e); len(out) != 0 {
+		t.Fatalf("wrote %d bytes", len(out))
 	}
 }
 

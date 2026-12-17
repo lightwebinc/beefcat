@@ -28,6 +28,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/wallet"
@@ -127,6 +129,9 @@ func Open(ctx context.Context, w wallet.Interface, originator string, sender [33
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			if unreached(err) {
+				return nil, fmt.Errorf("seal: the reader's wallet did not answer: %w", err)
+			}
 			// A wrap for another reader does not open: try the next.
 			continue
 		}
@@ -137,6 +142,17 @@ func Open(ctx context.Context, w wallet.Interface, originator string, sender [33
 		return newKey(k, b)
 	}
 	return nil, ErrNotForYou
+}
+
+// unreached says a wallet call failed on the way, a timeout or a broken
+// connection, rather than with the wallet's own answer: a wallet left
+// waiting on its user's approval, or gone, has not said the wrap is not
+// the reader's.
+func unreached(err error) bool {
+	var ue *url.Error
+	var ne net.Error
+	return errors.As(err, &ue) || errors.As(err, &ne) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
 // Seal appends carrier seq's ciphertext of plaintext to dst.

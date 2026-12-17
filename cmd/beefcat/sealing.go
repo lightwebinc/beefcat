@@ -5,13 +5,28 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/wallet"
+
+	"github.com/lightwebinc/bcommon/jsonwallet"
 
 	"github.com/lightwebinc/beefcat/recv"
 	"github.com/lightwebinc/beefcat/seal"
 	"github.com/lightwebinc/beefcat/wire"
 )
+
+// openTimeout bounds opening a sealed stream, every wallet call in it
+// together. A receiver opens unattended, and a sender waits two minutes
+// for its verdict by default (-w), so a wallet left waiting on a prompt
+// is no verdict by then, not five minutes later.
+const openTimeout = 2 * time.Minute
+
+// openReaderWallet is the reader's BRC-100 wallet at a URL. Tests replace
+// it.
+var openReaderWallet = func(url string) (wallet.Interface, error) {
+	return jsonwallet.Open("beefcat", url, openTimeout)
+}
 
 // opener opens sealed streams with the reader's key: the BRC-100 wallet
 // at walletURL, else the home's identity. A reader with neither has no
@@ -25,10 +40,12 @@ func (g *global) opener(walletURL string) recv.Opener {
 		}
 	}
 	return func(ctx context.Context, sender [33]byte, stream [16]byte, b wire.SealBlock) (*seal.Key, error) {
+		ctx, cancel := context.WithTimeout(ctx, openTimeout)
+		defer cancel()
 		var w wallet.Interface
 		if walletURL != "" {
 			var err error
-			if w, err = openWallet(walletURL); err != nil {
+			if w, err = openReaderWallet(walletURL); err != nil {
 				return nil, err
 			}
 		} else {

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
 	"testing"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -125,6 +127,26 @@ type down struct{ pw }
 
 func (down) GetPublicKey(context.Context, wallet.GetPublicKeyArgs, string) (*wallet.GetPublicKeyResult, error) {
 	return nil, errors.New("connection refused")
+}
+
+// A wallet that answers who it is, then times out on a decryption (left
+// waiting on its user), has not said the stream is not for its reader.
+type stalls struct{ pw }
+
+func (stalls) Decrypt(context.Context, wallet.DecryptArgs, string) (*wallet.DecryptResult, error) {
+	return nil, fmt.Errorf("failed to make HTTP request: %w", &url.Error{Op: "Post", URL: "http://127.0.0.1:3321/decrypt", Err: context.DeadlineExceeded})
+}
+
+func TestAWalletThatStallsIsNotARefusal(t *testing.T) {
+	ctx := context.Background()
+	s, r := person(t), person(t)
+	k, err := New(ctx, s, "test", [16]byte{}, [][33]byte{r.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, stalls{r}, "test", s.id, [16]byte{}, k.Block); err == nil || errors.Is(err, ErrNotForYou) {
+		t.Fatalf("%v", err)
+	}
 }
 
 func TestAWalletDownIsNotARefusal(t *testing.T) {

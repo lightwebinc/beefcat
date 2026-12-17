@@ -386,6 +386,8 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 			s.Stream = h.Stream
 		}
 		switch {
+		case first && h.Seq != 0:
+			return refuse(verify.RefusedSeq, "the stream begins at sequence %d, not 0: carriers before it are missing", h.Seq)
 		case first:
 		case h.Identity != s.Identity:
 			return refuse(verify.RefusedKey, "signed by %x, but the stream began under %x", h.Identity, s.Identity)
@@ -504,7 +506,7 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 					k, err := o.Opener(ctx, h.Identity, h.Stream, b)
 					switch {
 					case errors.Is(err, seal.ErrNotForYou):
-						return refuse(RefusedSealed, "this data verified and is sealed to %d reader(s), none of them you", len(b.Wraps))
+						return refuse(RefusedSealed, "this data verified and is sealed to %d reader(s), none of them you (or your wallet would not decrypt for beefcat)", len(b.Wraps))
 					case err != nil:
 						if ferr := flush(); ferr != nil {
 							return s, ferr
