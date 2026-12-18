@@ -34,16 +34,17 @@ stopping at the first that fails:
 | 6 | Its lock is the key the named identity derives | `REFUSED-KEY-DERIVE` |
 | 7 | The signature over the data verifies under that key | `REFUSED-SIG` |
 | 8 | Same sender, stream and challenge as the first carrier, sealed or not like it, and the next sequence number | `REFUSED-KEY`, `REFUSED-SEQ`, `REFUSED-DECODE` |
-| 8a | At a listener, on the first carrier: the stream answers the challenge this connection was sent (a stream made ahead of time only with `-recorded`); with `-sealed`, it is sealed | `REFUSED-REPLAY`, `REFUSED-SEALED` |
+| 8a | At a listener, on the first carrier: the stream answers the challenge this connection was sent (a stream made ahead of time only with `-recorded`); with `-sealed`, it is sealed; with `-fs-only`, it is sealed and holds a one-time wrap that opens with this connection's one-time key | `REFUSED-REPLAY`, `REFUSED-SEALED`, `REFUSED-NOT-FS` |
 | 9 | It spends a beefcat funding output of the sender's own, in a transaction that carries its own Merkle path, and that path leads from that transaction | `REFUSED-DECODE`, `REFUSED-BUMP` |
 | 10 | No earlier carrier of the stream spent that output | `REFUSED-FORK` |
 | 11 | SPV: the input's signature satisfies the funding output, and the Merkle path leads to a root your header source holds at that height | `REFUSED-SIG`, `REFUSED-BUMP` |
 | 12 | With `-max-age` or `-min-conf`: the funding transaction lies no more blocks below your header source's tip than you allow, and has the confirmations you require | `REFUSED-STALE` |
 | 13 | With `-unspent`: the chain view shows the funding output unspent, or spent by this carrier | `REFUSED-RETRACTED` |
 | 14 | With `-seen`: the funding transaction was mined no lower than the height your record of outputs you accepted carriers on was cleared to, and the funding output is not in that record | `REFUSED-STALE`, `REFUSED-REPLAY`, `REFUSED-FORK` |
-| 15 | The sender is one you pinned with `-k`, if you pinned any | `REFUSED-UNTRUSTED` |
+| 15 | The sender is one you pinned with `-k`, if you pinned any (for a bound stream, at check 18) | `REFUSED-UNTRUSTED` |
 | 16 | Sealed: the first carrier holds a well-formed seal block, and one of its wraps opens with your identity to the key its commitment names (skipped with `-sealed-ok`) | `REFUSED-DECODE`, `REFUSED-SEALED` |
 | 17 | Sealed: the carrier's ciphertext opens under that key at its own sequence | `REFUSED-DECODE` |
+| 18 | Bound, opened: on the first carrier the stream key is the one the identity inside makes out to you, and that identity is one you pinned with `-k`; on every carrier the funding output is postage that identity made out to you. With `-bound`: the stream is bound, and opened | `REFUSED-UNBOUND`, `REFUSED-UNTRUSTED` |
 
 Only then is the carrier's data written. After the carrier that signs
 itself as the last:

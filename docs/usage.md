@@ -35,11 +35,15 @@ are always printed.
 | `-chunk SIZE` | `4M` | data per carrier, at most 4M; bytes, or with `K` or `M` |
 | `-lines` | off | one carrier per line of input, sent as each line arrives |
 | `-to KEY` | none | seal the data to a reader's identity key; repeat, or separate several with commas, up to 16 |
+| `-bound` | off | send a bound stream to the one `-to` reader: sealed, the sender hidden on the path, on postage made out to that reader (`fund -to KEY -wallet URL`) |
+| `-listener KEY` | the one `-to` key | the far end's identity key: refuse a far end whose greeting this key did not sign |
+| `-any-listener` | off | with one `-to` key, take a far end that is not that reader (no identity, or another key); the stream is then not forward secret |
 | `-w DURATION` | `2m` | how long to wait for the far end to take a write, and for its verdict |
 | `-max-age N` | no limit | spend only postage mined no more than N blocks below the header source's tip; a duration such as `24h` is taken at ten minutes a block |
 
-One carrier spends one funding output. Sealing adds 4 + 32 + 1 + 80 per
-reader bytes to the first carrier and 16 to each carrier.
+One carrier spends one funding output. Sealing adds 4 + 32 + 1 + 1 + 80
+per reader bytes to the first carrier (33 more with a one-time wrap) and
+16 to each carrier.
 
 `-to` seals the stream: only the readers it names can read the data,
 and anyone else, the path included, sees only its length. Verification
@@ -69,6 +73,44 @@ only sealed streams, and a sender adopts the far end's `-max-age` when it
 is stricter than its own. A stream written with `-o` answers no
 challenge: it is a recording.
 
+`-bound` hides the sender: the header names a stream key the wallet
+derives for this stream and this reader, and the identity travels inside
+the sealed data, so a relay checks the signature, the order and the
+postage without learning who sent it. The reader checks the stream key
+and every carrier's postage against the identity inside
+(`REFUSED-UNBOUND`). It takes exactly one `-to` key and postage made out
+to it; over a connection that reader is the listener. A sealed first
+carrier of a bound stream carries 65 more bytes, each later one 16.
+
+**Forward secrecy covers only a stream sent live to a listener you know
+by its identity key.** A recording (`-o`), any reader other than the
+listener, and a send with `-any-listener` are wrapped to identity keys:
+whoever later holds that reader's identity key opens them.
+
+A listener with an identity (its home's, or `-wallet`) signs its
+greeting and offers a one-time key made for that connection. A stream
+sealed to that listener (`-to` its key) is wrapped to the one-time key in
+place of its identity key, and both sides forget their one-time keys when
+the stream ends: a recording of it does not open later, not even with the
+listener's identity key (forward secrecy). Other readers named with `-to`,
+and every stream written with `-o`, are wrapped to identity keys. The
+listener's report says which kind it opened.
+
+`-listener KEY` names the far end, and a send with exactly one `-to` key
+names that reader as the far end: a greeting not signed by that key,
+unsigned or signed by another, is refused before anything is spent, so a
+relay cannot pass a listener's challenge through to you and cannot
+downgrade the stream to one without forward secrecy. `-any-listener`
+lifts that for one `-to` key, for a far end that is not the reader. A
+signed greeting changed on the path is refused whatever was named.
+
+A listener with an identity never greets unsigned: when its wallet does
+not sign (10 seconds), it closes that connection and keeps listening. It
+asks for one signature before its port opens; a BRC-100 wallet asks once
+to grant the protocol "beefcat greeting" to beefcat, and after that signs
+each greeting without asking (BSV Desktop 3.3.1: about a quarter of a
+second).
+
 The sender waits for the far end's one-line verdict and exits with it: 0
 verified, 3 refused, 4 refused because the far end pinned another sender
 or the stream was sealed to someone else. A refusal arrives as soon as the far end reaches it and
@@ -84,8 +126,10 @@ been spent.
 | `-once` | off | with `-l`, take one connection and exit with its verdict, whatever it is |
 | `-recorded` | off | with `-l`, also take a stream made ahead of time (`-o`), which answers no challenge |
 | `-sealed` | off | with `-l`, take only sealed streams, and say so in the greeting |
+| `-fs-only` | off | with `-l`, take only forward secret streams: sealed, with a one-time wrap for this connection (`REFUSED-NOT-FS` otherwise). It refuses the downgrade a relay can make when a sender with two or more `-to` readers names no `-listener`. Implies `-sealed`; not with `-recorded` or `-sealed-ok` |
 | `-sealed-ok` | off | take a sealed stream without opening it: check everything and write none of its data; a plain stream is written as usual |
 | `-wallet URL` | the home's key | the BRC-100 wallet that opens sealed streams; without one, the home's identity |
+| `-bound` | off | take only bound streams: sealed to you, the sender hidden inside, on postage made out to you |
 | `-k KEY` | none | the sender's identity key; repeat, or separate several with commas. Any other sender is refused |
 | `-unspent` | off | also ask the chain view whether each funding output is spent by another transaction, and refuse data its sender retracted |
 | `-save FILE` | | write the data to FILE only if the whole stream verified, instead of standard output; FILE must not exist |
@@ -220,6 +264,23 @@ fund address from your own wallet, then import that payment:
 | `-coinbase` | mine coinbase to the fund address on a local chain. Coinbase: only on a regtest chain you run, for development and tests. It needs the node's JSON-RPC (`-rpc URL`, here or recorded by `init`) and an `asset:URL` chain view; `init -devchain` records both |
 
 `fund -n 0 -txid TXID` imports a payment and mints nothing.
+
+`fund -to KEY -wallet URL -n N` makes postage out to one reader: each
+tree's outputs are locked to a key only that reader can tie to you, one
+random key id per tree, and count only toward `-bound` streams to it. Your
+BRC-100 wallet pays for every such tree and keeps its own change: the
+pool's coin is locked to the home's fund key, which plain streams show
+beside your identity, so a tree paid from it would name you. The tree
+carries one output more than it has carriers, the sweep reserve, which
+pays for its sweep later, so `sweep` needs no pool coin for it either.
+Sending to a thousand readers this way costs a thousand trees, and a first
+contact waits a block for its tree. `status` shows which reader each tree
+is made out to. A run that stops after the wallet broadcast a tree and
+before its block leaves the tree in the home's record: the next `fund`
+adopts it by its txid once it is mined, and the wallet pays nothing twice.
+The wallet's coins that paid for a tree can still be
+followed on the chain, and the streams that draw on one tree can be tied
+to each other by it, though not to you.
 
 With `-max-age N` only postage mined within N blocks of the tip counts
 toward `-n`, and what is missing is minted fresh. Older postage stays in

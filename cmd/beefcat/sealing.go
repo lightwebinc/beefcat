@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"time"
 
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/jsonwallet"
+	"github.com/lightwebinc/bcommon/pushdrop"
 
 	"github.com/lightwebinc/beefcat/recv"
 	"github.com/lightwebinc/beefcat/seal"
@@ -60,5 +62,53 @@ func (g *global) opener(walletURL string) recv.Opener {
 			return nil, err
 		}
 		return k, err
+	}
+}
+
+// greetingSigner is a listener's identity for signing its greetings: the
+// BRC-100 wallet at walletURL, else the home's identity. A listener with
+// neither greets unsigned.
+func (g *global) greetingSigner(walletURL string) func(ctx context.Context) (wallet.Interface, error) {
+	if walletURL == "" {
+		if _, err := os.Stat(filepath.Join(g.home, "identity.json")); err != nil {
+			return nil
+		}
+	}
+	return func(context.Context) (wallet.Interface, error) {
+		if walletURL != "" {
+			return openReaderWallet(walletURL)
+		}
+		e, err := g.wallet()
+		if err != nil {
+			return nil, err
+		}
+		return e.Signer(), nil
+	}
+}
+
+// binder recomputes a bound stream's keys with the reader's key, as the
+// opener does: the BRC-100 wallet at walletURL, else the home's identity.
+func (g *global) binder(walletURL string) recv.Binder {
+	sign := g.greetingSigner(walletURL)
+	if sign == nil {
+		return nil
+	}
+	return func(ctx context.Context, identity [33]byte, keyID string) (*ec.PublicKey, error) {
+		ctx, cancel := context.WithTimeout(ctx, openTimeout)
+		defer cancel()
+		w, err := sign(ctx)
+		if err != nil {
+			return nil, err
+		}
+		id, err := w.GetPublicKey(ctx, wallet.GetPublicKeyArgs{IdentityKey: true}, "beefcat")
+		if err != nil {
+			return nil, err
+		}
+		sender, err := ec.PublicKeyFromBytes(identity[:])
+		if err != nil {
+			return nil, err
+		}
+		d := pushdrop.Derivation{Protocol: wire.Protocol, KeyID: keyID, Counterparty: id.PublicKey}
+		return d.ReaderLockingKey(ctx, w, "beefcat", sender)
 	}
 }

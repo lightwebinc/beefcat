@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"reflect"
 	"testing"
 )
 
@@ -126,13 +127,17 @@ func TestGreeting(t *testing.T) {
 		t.Fatalf("%d bytes", len(b))
 	}
 	got, err := ReadGreeting(bytes.NewReader(b))
-	if err != nil || got != g {
+	if err != nil || !reflect.DeepEqual(got, g) {
 		t.Fatalf("%+v %v", got, err)
 	}
+	if got.Verify() == nil {
+		t.Fatal("an unsigned greeting verified")
+	}
 	for name, mut := range map[string]func([]byte){
-		"magic":   func(b []byte) { b[0] = 'X' },
-		"version": func(b []byte) { b[8] = 2 },
-		"flags":   func(b []byte) { b[9] = 2 },
+		"magic":                   func(b []byte) { b[0] = 'X' },
+		"version":                 func(b []byte) { b[8] = 1 },
+		"flags":                   func(b []byte) { b[9] = 4 },
+		"signed flag on 46 bytes": func(b []byte) { b[9] |= GreetSigned },
 	} {
 		c := append([]byte(nil), b...)
 		mut(c)
@@ -142,5 +147,64 @@ func TestGreeting(t *testing.T) {
 	}
 	if _, err := ReadGreeting(bytes.NewReader(b[:10])); !errors.Is(err, ErrFrame) {
 		t.Errorf("short: %v", err)
+	}
+}
+
+// A signed greeting round trips, verifies under its identity, and every
+// bit of it changed is refused, by ReadGreeting or by Verify.
+func TestSignedGreeting(t *testing.T) {
+	g := SignGreetingForTest(t, Greeting{MaxAge: 6})
+	b := g.Append(nil)
+	if len(b) != GreetingSignedLen+len(g.Signature) || len(b) > GreetingSignedLen+MaxGreetingSig {
+		t.Fatalf("%d bytes", len(b))
+	}
+	got, err := ReadGreeting(bytes.NewReader(b))
+	if err != nil || !reflect.DeepEqual(got, g) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if err := got.Verify(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < len(b)*8; i++ {
+		c := append([]byte(nil), b...)
+		c[i/8] ^= 1 << (i % 8)
+		r, err := ReadGreeting(bytes.NewReader(c))
+		if err == nil && r.Signed && r.Verify() == nil {
+			t.Fatalf("bit %d flipped: still verifies", i)
+		}
+	}
+	for n := GreetingLen; n < len(b); n++ {
+		if _, err := ReadGreeting(bytes.NewReader(b[:n])); !errors.Is(err, ErrFrame) {
+			t.Fatalf("cut at %d: %v", n, err)
+		}
+	}
+}
+
+func TestBoundHeaderAndPrefix(t *testing.T) {
+	h := Header{Sealed: true, Bound: true, Seq: 0}
+	got, _, err := Parse(append(SealBlock{Wraps: [][]byte{make([]byte, WrapLen)}}.Append(h.Append(nil)), make([]byte, TagLen)...))
+	if err != nil || !got.Bound || !got.Sealed {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, _, err := Parse(Header{Bound: true, Seq: 1}.Append(nil)); !errors.Is(err, ErrPayload) {
+		t.Fatalf("bound and not sealed: %v", err)
+	}
+	p := BoundPrefix{Identity: [33]byte{2, 9}, Stream: [KeyIDLen]byte{7}, Tree: [KeyIDLen]byte{5}}
+	for _, seq := range []uint64{0, 3} {
+		b := append(p.Append(nil, seq), "data"...)
+		want := BoundLen
+		if seq == 0 {
+			want = BoundFirstLen
+		}
+		if len(b) != want+4 {
+			t.Fatalf("seq %d: %d bytes", seq, len(b))
+		}
+		q, rest, err := ParseBoundPrefix(seq, b)
+		if err != nil || string(rest) != "data" || q.Tree != p.Tree || (seq == 0 && (q.Identity != p.Identity || q.Stream != p.Stream)) {
+			t.Fatalf("seq %d: %+v %q %v", seq, q, rest, err)
+		}
+		if _, _, err := ParseBoundPrefix(seq, b[:want-1]); !errors.Is(err, ErrPayload) {
+			t.Fatalf("seq %d short: %v", seq, err)
+		}
 	}
 }

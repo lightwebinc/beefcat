@@ -16,13 +16,16 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"runtime"
 	"sync"
 
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/util"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/carrier"
@@ -58,13 +61,25 @@ type Sender struct {
 	Challenge [32]byte
 	// Readers, when set, seals the stream to these identity keys.
 	Readers [][33]byte
+	// Bound, when set, makes a bound stream to Readers' one key (which it
+	// must be): the sender hidden behind a stream key, postage only from
+	// the trees made out to that reader (wire, "bound stream").
+	Bound *ec.PublicKey
+	// Live, when set, gives its listener (one of Readers) a one-time wrap
+	// in place of its identity wrap: forward secrecy (package seal).
+	Live *seal.Live
 
 	trees map[string]*transaction.Transaction
 }
 
 // Stats are what one stream sent.
 type Stats struct {
-	Stream   [16]byte
+	Stream [16]byte
+	// Bound reports a bound stream.
+	Bound bool
+	// OneTime reports a stream sealed to its listener with a one-time
+	// wrap.
+	OneTime  bool
 	Carriers int
 	Bytes    int64
 	// Wire is the bytes written: frames and preamble.
@@ -98,15 +113,45 @@ func (s *Sender) Stream(ctx context.Context, r io.Reader, w io.Writer) (Stats, e
 	if _, err := rand.Read(st.Stream[:]); err != nil {
 		return st, err
 	}
-	if s.State.NextTreeFrom(s.MinHeight) == nil {
+	reader := ""
+	var prefix wire.BoundPrefix
+	var streamKey [wire.KeyIDLen]byte
+	header := s.Identity
+	if s.Bound != nil {
+		var rk [33]byte
+		copy(rk[:], s.Bound.Compressed())
+		if len(s.Readers) != 1 || s.Readers[0] != rk {
+			return st, errors.New("a bound stream is sealed to the one reader its postage is made out to")
+		}
+		reader = hex.EncodeToString(rk[:])
+		chunk = min(chunk, wire.MaxBoundData)
+		if _, err := rand.Read(streamKey[:]); err != nil {
+			return st, err
+		}
+		res, err := s.Wallet.GetPublicKey(ctx, wallet.GetPublicKeyArgs{
+			EncryptionArgs: wallet.EncryptionArgs{ProtocolID: wire.Protocol, KeyID: wire.KeyID(streamKey),
+				Counterparty: wallet.Counterparty{Type: wallet.CounterpartyTypeOther, Counterparty: s.Bound}},
+			ForSelf: util.BoolPtr(true),
+		}, s.Originator)
+		if err != nil {
+			return st, fmt.Errorf("the stream key: %w", err)
+		}
+		copy(header[:], res.PublicKey.Compressed())
+		prefix.Identity, prefix.Stream = s.Identity, streamKey
+		st.Bound = true
+	}
+	if s.State.NextTreeFor(reader, s.MinHeight) == nil {
 		return st, ErrNoPostage
 	}
 	var sk *seal.Key
 	if len(s.Readers) > 0 {
 		var err error
-		if sk, err = seal.New(ctx, s.Wallet, s.Originator, st.Stream, s.Readers); err != nil {
+		if sk, err = seal.New(ctx, s.Wallet, s.Originator, st.Stream, header, s.Readers, s.Live, s.Bound != nil); err != nil {
 			return st, err
 		}
+		st.OneTime = s.Live != nil
+		// The stream key is forgotten when the stream ends.
+		defer sk.Forget()
 	}
 	if err := wire.WritePreamble(w); err != nil {
 		return st, err
@@ -161,22 +206,34 @@ func (s *Sender) Stream(ctx context.Context, r io.Reader, w io.Writer) (Stats, e
 				own.Unlock()
 				return false
 			}
-			tree, vout, err := s.take(len(data))
+			tree, vout, kid, err := s.take(reader, len(data))
 			own.Unlock()
 			if err != nil {
 				fail(err)
 				return false
 			}
-			h := wire.Header{Last: last, Sealed: sk != nil, Stream: st.Stream, Seq: seq, Identity: s.Identity, Challenge: s.Challenge}
+			h := wire.Header{Last: last, Sealed: sk != nil, Bound: s.Bound != nil, Stream: st.Stream, Seq: seq, Identity: header, Challenge: s.Challenge}
 			bp := bufs.Get().(*[]byte)
 			payload := h.Append((*bp)[:0])
+			params := wire.Params
 			if sk == nil {
 				payload = append(payload, data...)
 			} else {
 				if seq == 0 {
 					payload = sk.Block.Append(payload)
 				}
-				payload = sk.Seal(payload, seq, data)
+				plain := data
+				if s.Bound != nil {
+					p := prefix
+					p.Tree = kid
+					plain = append(p.Append(make([]byte, 0, wire.BoundFirstLen+len(data)), seq), data...)
+					params = wire.BoundParams(s.Bound, streamKey, kid)
+				}
+				var err error
+				if payload, err = sk.Seal(payload, seq, plain); err != nil {
+					fail(err)
+					return false
+				}
 			}
 			seq++
 			it := item{frame: make(chan signed, 1)}
@@ -187,7 +244,7 @@ func (s *Sender) Stream(ctx context.Context, r io.Reader, w io.Writer) (Stats, e
 			}
 			go func() {
 				defer func() { <-slots }()
-				tx, err := carrier.Mint(ctx, s.Wallet, s.Originator, wire.Params, payload, tree, vout)
+				tx, err := carrier.Mint(ctx, s.Wallet, s.Originator, params, payload, tree, vout)
 				var beef []byte
 				if err == nil {
 					beef, err = funding.BEEF(tx)
@@ -287,31 +344,40 @@ func readChunk(r io.Reader, b []byte) (int, error) {
 
 // take marks the next funding output spent, saves the state, and returns
 // the tree and the output. Only the reading goroutine calls it.
-func (s *Sender) take(size int) (*transaction.Transaction, uint32, error) {
-	t := s.State.NextTreeFrom(s.MinHeight)
+//
+// reader is the hex identity of a bound stream's reader, "" for plain
+// postage; kid is a bound tree's key id.
+func (s *Sender) take(reader string, size int) (tx *transaction.Transaction, vout uint32, kid [wire.KeyIDLen]byte, err error) {
+	t := s.State.NextTreeFor(reader, s.MinHeight)
 	if t == nil {
-		return nil, 0, ErrNoPostage
+		return nil, 0, kid, ErrNoPostage
+	}
+	if reader != "" {
+		b, err := hex.DecodeString(s.State.Bound[t.Txid].KeyID)
+		if err != nil || len(b) != wire.KeyIDLen {
+			return nil, 0, kid, fmt.Errorf("funding tree %s: its key id in the home's record is not %d bytes of hex", t.Txid, wire.KeyIDLen)
+		}
+		copy(kid[:], b)
 	}
 	tx, ok := s.trees[t.Txid]
 	if !ok {
-		var err error
 		if tx, err = funding.Rebuild(t.RawHex, t.BumpHex, ""); err != nil {
-			return nil, 0, fmt.Errorf("funding tree %s: %w", t.Txid, err)
+			return nil, 0, kid, fmt.Errorf("funding tree %s: %w", t.Txid, err)
 		}
 		if tx.TxID().String() != t.Txid || tx.MerklePath == nil {
-			return nil, 0, fmt.Errorf("funding tree %s: the home's record does not rebuild it with its proof", t.Txid)
+			return nil, 0, kid, fmt.Errorf("funding tree %s: the home's record does not rebuild it with its proof", t.Txid)
 		}
 		if s.trees == nil {
 			s.trees = map[string]*transaction.Transaction{}
 		}
 		s.trees[t.Txid] = tx
 	}
-	vout := t.Next
+	vout = t.Next
 	t.Next++
 	s.State.SentCarriers++
 	s.State.SentBytes += uint64(size) //nolint:gosec // a length
 	if err := s.State.Save(); err != nil {
-		return nil, 0, err
+		return nil, 0, kid, err
 	}
-	return tx, vout, nil
+	return tx, vout, kid, nil
 }
