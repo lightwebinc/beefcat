@@ -94,6 +94,17 @@ type Binding struct {
 	// is adopted: a run that stopped before its block adopts it by its
 	// txid on the next run.
 	RawHex string `json:"rawHex,omitempty"`
+	// Fee is the fee policy the tree's sweep reserve was sized at; the
+	// sweep pays at it, so a rate raised later cannot leave the reserve
+	// short and the tree unsweepable.
+	Fee *ReserveFee `json:"fee,omitempty"`
+}
+
+// ReserveFee is a fee rate (Sats over Bytes) and its floor.
+type ReserveFee struct {
+	Sats  uint64 `json:"sats"`
+	Bytes uint64 `json:"bytes"`
+	Floor uint64 `json:"floor"`
 }
 
 // Bind records tree txid as made out to reader under key id kid.

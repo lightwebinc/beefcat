@@ -12,6 +12,8 @@ import (
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 
+	"github.com/lightwebinc/bcommon/mint"
+
 	"github.com/lightwebinc/beefcat/internal/home"
 	"github.com/lightwebinc/beefcat/send"
 	"github.com/lightwebinc/beefcat/wire"
@@ -263,5 +265,33 @@ func TestBoundTreeAdoptedAfterCrash(t *testing.T) {
 	s := r.stream(random(1500), "-to", gk, "-bound", "-chunk", "1K")
 	if len(s) == 0 {
 		t.Fatal("no stream")
+	}
+}
+
+// A bound tree is swept at the fee rate its reserve was sized at: a rate
+// raised since does not leave it unsweepable.
+func TestSweepBoundAtMintedRate(t *testing.T) {
+	r := newRig(t, 2)
+	_, gk := r.readerHome()
+	r.fundTo(r.home, gk, 2)
+	old := fees
+	defer func() { fees = old }()
+	fees.Rate = mint.Rate{Sats: 50, Bytes: 1}
+	fees.MaxRate = mint.Rate{}
+	g := &global{home: r.home, cfg: home.Config{Network: "regtest"}}
+	h, err := g.openHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree string
+	for id, b := range h.st.Bound {
+		if b.Fee == nil || b.Fee.Bytes == 0 {
+			t.Fatal("no fee rate kept with the bound tree")
+		}
+		tree = id
+	}
+	h.close()
+	if code, o, e := cat(t, nil, "sweep", "-home", r.home, "-tree", tree, "-yes"); code != 0 || !strings.Contains(string(o), "swept tree") {
+		t.Fatalf("sweep after a rate rise: %d\n%s\n%s", code, o, e)
 	}
 }

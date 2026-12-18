@@ -14,6 +14,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/carrier"
 	"github.com/lightwebinc/bcommon/funding"
+	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/producer"
 
 	"github.com/lightwebinc/beefcat/internal/home"
@@ -95,7 +96,12 @@ func (e *engine) walletTree(ctx context.Context, count int) (*transaction.Transa
 	// Recorded before the wait: a run that stops here still knows the
 	// tree's reader and key id when it is adopted later.
 	txid := tx.TxID().String()
-	e.h.st.Bind(txid, home.Binding{Reader: hex.EncodeToString(e.bindTo.Compressed()), KeyID: wire.KeyID(kid), RawHex: tx.Hex()})
+	rate := fees.Rate // the rate reserveSats sized the reserve at
+	if !fees.MaxRate.IsZero() && rate.Cmp(fees.MaxRate) > 0 {
+		rate = fees.MaxRate
+	}
+	e.h.st.Bind(txid, home.Binding{Reader: hex.EncodeToString(e.bindTo.Compressed()), KeyID: wire.KeyID(kid), RawHex: tx.Hex(),
+		Fee: &home.ReserveFee{Sats: rate.Sats, Bytes: rate.Bytes, Floor: fees.Floor}})
 	if err := e.h.st.Save(); err != nil {
 		return nil, nil, 0, err
 	}
@@ -154,7 +160,7 @@ func (e *engine) sweepBound(ctx context.Context, id string, tree *transaction.Tr
 	if err != nil {
 		return nil, err
 	}
-	tx, err := carrier.SweepAt(ctx, sg, sg.Originator, params, tree, append(vouts, r), nil, 0, nil, tomb, fees)
+	tx, err := carrier.SweepAt(ctx, sg, sg.Originator, params, tree, append(vouts, r), nil, 0, nil, tomb, reserveFees(st.Bound[id]))
 	if err != nil {
 		return nil, fmt.Errorf("sweep of tree %s: %w", id, err)
 	}
@@ -223,4 +229,14 @@ func (e *engine) adoptBound(ctx context.Context) error {
 		e.g.say("adopted funding tree %s: %d output(s) made out to %s, mined at height %d", txid, count, b.Reader, height)
 	}
 	return nil
+}
+
+// reserveFees is the fee policy a bound tree is swept at: the one its
+// reserve was sized at when the tree was made, or today's for a record
+// that names none.
+func reserveFees(b home.Binding) mint.Fees {
+	if b.Fee == nil || b.Fee.Bytes == 0 {
+		return fees
+	}
+	return mint.Fees{Rate: mint.Rate{Sats: b.Fee.Sats, Bytes: b.Fee.Bytes}, Floor: b.Fee.Floor, Dust: fees.Dust}
 }

@@ -98,7 +98,10 @@ A tree made out to a reader is paid by the sender's BRC-100 wallet and
 never by the home's pool, whose coins are locked to the fund key that
 plain streams show beside the identity. It carries one output after its
 carriers under the same key, the sweep reserve, which pays the sweep's
-fee; what is left goes to the tombstone, under the tree's key.
+fee; what is left goes to the tombstone, under the tree's key. The home
+keeps, with the tree, the fee rate and floor the reserve was sized at,
+and sweeps the tree at that rate, so a rate raised later cannot leave the
+reserve short and the tree unsweepable.
 
 ## Sealed data
 
