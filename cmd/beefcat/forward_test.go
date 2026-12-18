@@ -256,3 +256,32 @@ func TestListenerNeverGreetsUnsigned(t *testing.T) {
 		t.Fatalf("a listener whose wallet signs nothing: %d\n%s", code, e)
 	}
 }
+
+// A listener with -fs-only takes a stream with a one-time wrap for its
+// connection and refuses the downgrade a relay can still make: with two
+// -to readers and no -listener, a sender that gets an unsigned greeting
+// seals to the identity keys alone.
+func TestFSOnly(t *testing.T) {
+	r := newRig(t, 8)
+	grace, gk := r.readerHome()
+	_, dk := r.readerHome()
+	data := []byte("forward secret only\n")
+	pl := freePort(t)
+	done := listenOnce(t, r, pl, "-home", grace, "-fs-only")
+	if code, e := dial(t, data, "-home", r.home, "-to", gk, "127.0.0.1", pl); code != 0 {
+		t.Fatalf("send: %d\n%s", code, e)
+	}
+	if code, out, e := done(); code != 0 || !bytes.Equal(out, data) || !strings.Contains(e, "forward secret") {
+		t.Fatalf("listener: exit %d\n%s", code, e)
+	}
+	pl, pr := freePort(t), freePort(t)
+	done = listenOnce(t, r, pl, "-home", grace, "-fs-only")
+	_, stop := relay(t, pr, pl, func(g wire.Greeting) wire.Greeting { g.Signed, g.Signature = false, nil; return g })
+	_, _ = dial(t, data, "-home", r.home, "-to", gk+","+dk, "127.0.0.1", pr)
+	code, out, e := done()
+	refused(t, "REFUSED-NOT-FS", code, out, e)
+	stop()
+	if code, _, _ := cat(t, nil, "-l", freePort(t), "-home", grace, "-fs-only", "-recorded"); code != exitUsage {
+		t.Fatalf("-fs-only -recorded: exit %d", code)
+	}
+}

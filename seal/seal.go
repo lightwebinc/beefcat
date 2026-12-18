@@ -77,10 +77,13 @@ type Key struct {
 type Live struct {
 	Listener [33]byte
 	OneTime  *ec.PublicKey
+	// Challenge is the greeting's: the wrap key binds it, so a wrap made
+	// for one greeting opens under no other.
+	Challenge [32]byte
 }
 
 // oneTimeWrapKey is the key a one-time wrap is made under.
-func oneTimeWrapKey(shared *ec.PublicKey, senderOT, listenerOT, sender [33]byte, stream [16]byte) [32]byte {
+func oneTimeWrapKey(shared *ec.PublicKey, senderOT, listenerOT, sender [33]byte, stream [16]byte, challenge [32]byte) [32]byte {
 	h := sha256.New()
 	h.Write([]byte(OneTimeDomain))
 	h.Write(shared.Compressed())
@@ -88,6 +91,7 @@ func oneTimeWrapKey(shared *ec.PublicKey, senderOT, listenerOT, sender [33]byte,
 	h.Write(listenerOT[:])
 	h.Write(sender[:])
 	h.Write(stream[:])
+	h.Write(challenge[:])
 	var k [32]byte
 	h.Sum(k[:0])
 	return k
@@ -107,9 +111,15 @@ func (k *Key) Forget() { clear(k.k[:]) }
 
 // New samples a stream's content key and wraps it for each reader, through
 // the sender's wallet. With live, the listener (one of readers) gets a
-// one-time wrap and no identity wrap; sender is the sender's identity key,
-// bound into that wrap.
-func New(ctx context.Context, w wallet.Interface, originator string, stream [16]byte, sender [33]byte, readers [][33]byte, live *Live) (*Key, error) {
+// one-time wrap and no identity wrap; sender is the key the header names
+// (the identity, or a bound stream's stream key), bound into that wrap.
+//
+// With anonymous (a bound stream) the identity wraps are made from the
+// sender's one-time key and not its identity (BRC-2 with the one-time key
+// as the sender), so a reader opens them without knowing who sent the
+// stream: the identity travels inside. The one-time key is in the seal
+// block either way it is used, and dropped when New returns.
+func New(ctx context.Context, w wallet.Interface, originator string, stream [16]byte, sender [33]byte, readers [][33]byte, live *Live, anonymous bool) (*Key, error) {
 	if len(readers) < 1 || len(readers) > wire.MaxReaders {
 		return nil, fmt.Errorf("seal: %d readers, 1 to %d", len(readers), wire.MaxReaders)
 	}
@@ -121,16 +131,39 @@ func New(ctx context.Context, w wallet.Interface, originator string, stream [16]
 	if b.Salt, err = keyed.SampleSalt(nil); err != nil {
 		return nil, err
 	}
-	if live != nil {
-		if !slices.Contains(readers, live.Listener) {
-			return nil, errors.New("seal: the live listener is not one of the readers")
-		}
-		wrap, ot, err := oneTimeWrap(k, sender, stream, live.OneTime)
+	encrypt := w.Encrypt
+	if live != nil || anonymous {
+		ot, err := ec.NewPrivateKey()
 		if err != nil {
 			return nil, err
 		}
-		b.HasOneTime, b.OneTime = true, ot
-		b.Wraps = append(b.Wraps, wrap)
+		defer Zero(ot)
+		b.HasOneTime = true
+		copy(b.OneTime[:], ot.PubKey().Compressed())
+		if anonymous {
+			pw, err := wallet.NewProtoWallet(wallet.ProtoWalletArgs{Type: wallet.ProtoWalletArgsTypePrivateKey, PrivateKey: ot})
+			if err != nil {
+				return nil, err
+			}
+			encrypt = pw.Encrypt
+		}
+		if live != nil {
+			if !slices.Contains(readers, live.Listener) {
+				return nil, errors.New("seal: the live listener is not one of the readers")
+			}
+			if live.OneTime == nil {
+				return nil, errors.New("seal: no listener one-time key")
+			}
+			var iv [keyed.IVLen]byte
+			if _, err := rand.Read(iv[:]); err != nil {
+				return nil, err
+			}
+			wrap, _, err := oneTimeWrapWith(k, sender, stream, live.Challenge, live.OneTime, ot, iv)
+			if err != nil {
+				return nil, err
+			}
+			b.Wraps = append(b.Wraps, wrap)
+		}
 	}
 	for _, r := range readers {
 		if live != nil && r == live.Listener {
@@ -140,7 +173,7 @@ func New(ctx context.Context, w wallet.Interface, originator string, stream [16]
 		if err != nil {
 			return nil, fmt.Errorf("seal: reader %x: %w", r, err)
 		}
-		res, err := w.Encrypt(ctx, wallet.EncryptArgs{
+		res, err := encrypt(ctx, wallet.EncryptArgs{
 			EncryptionArgs: wallet.EncryptionArgs{ProtocolID: Protocol, KeyID: keyID(stream),
 				Counterparty: wallet.Counterparty{Type: wallet.CounterpartyTypeOther, Counterparty: pub}},
 			Plaintext: k[:],
@@ -156,25 +189,6 @@ func New(ctx context.Context, w wallet.Interface, originator string, stream [16]
 	return newKey(k, b)
 }
 
-// oneTimeWrap wraps k for the listener's one-time key under a one-time key
-// of the sender's, made here and dropped on return.
-func oneTimeWrap(k [32]byte, sender [33]byte, stream [16]byte, listener *ec.PublicKey) ([]byte, [33]byte, error) {
-	var otPub [33]byte
-	if listener == nil {
-		return nil, otPub, errors.New("seal: no listener one-time key")
-	}
-	ot, err := ec.NewPrivateKey()
-	if err != nil {
-		return nil, otPub, err
-	}
-	var iv [keyed.IVLen]byte
-	if _, err := rand.Read(iv[:]); err != nil {
-		return nil, otPub, err
-	}
-	defer Zero(ot)
-	return oneTimeWrapWith(k, sender, stream, listener, ot, iv)
-}
-
 // Zero overwrites a private key's scalar, best effort: the words of its
 // big.Int are cleared in place, and Go may have copied them before. A
 // one-time key is zeroed when its stream ends.
@@ -185,9 +199,9 @@ func Zero(p *ec.PrivateKey) {
 	}
 }
 
-// oneTimeWrapWith is oneTimeWrap with the sender's one-time key and the IV
-// given: for vectors only.
-func oneTimeWrapWith(k [32]byte, sender [33]byte, stream [16]byte, listener *ec.PublicKey, ot *ec.PrivateKey, iv [keyed.IVLen]byte) ([]byte, [33]byte, error) {
+// oneTimeWrapWith wraps k for the listener's one-time key under the
+// sender's one-time key ot and the IV iv (random, except in a vector).
+func oneTimeWrapWith(k [32]byte, sender [33]byte, stream [16]byte, challenge [32]byte, listener *ec.PublicKey, ot *ec.PrivateKey, iv [keyed.IVLen]byte) ([]byte, [33]byte, error) {
 	var otPub [33]byte
 	shared, err := ot.DeriveSharedSecret(listener)
 	if err != nil {
@@ -196,7 +210,7 @@ func oneTimeWrapWith(k [32]byte, sender [33]byte, stream [16]byte, listener *ec.
 	copy(otPub[:], ot.PubKey().Compressed())
 	var lis [33]byte
 	copy(lis[:], listener.Compressed())
-	wk := oneTimeWrapKey(shared, otPub, lis, sender, stream)
+	wk := oneTimeWrapKey(shared, otPub, lis, sender, stream, challenge)
 	defer clear(wk[:])
 	wrap, err := keyed.SymmetricSeal(wk[:], iv, k[:])
 	if err != nil {
@@ -210,9 +224,9 @@ func oneTimeWrapWith(k [32]byte, sender [33]byte, stream [16]byte, listener *ec.
 
 // OpenOneTime is a live listener's side: it opens the one-time wrap with
 // its one-time private key for this connection, for a stream from sender,
-// with no wallet call. ErrNotForYou is a block with no one-time wrap or
+// with no wallet call; challenge is the one its greeting sent. ErrNotForYou is a block with no one-time wrap or
 // none that opens.
-func OpenOneTime(listener *ec.PrivateKey, sender [33]byte, stream [16]byte, b wire.SealBlock) (*Key, error) {
+func OpenOneTime(listener *ec.PrivateKey, sender [33]byte, stream [16]byte, challenge [32]byte, b wire.SealBlock) (*Key, error) {
 	if listener == nil || !b.HasOneTime {
 		return nil, ErrNotForYou
 	}
@@ -226,7 +240,7 @@ func OpenOneTime(listener *ec.PrivateKey, sender [33]byte, stream [16]byte, b wi
 	}
 	var lis [33]byte
 	copy(lis[:], listener.PubKey().Compressed())
-	wk := oneTimeWrapKey(shared, b.OneTime, lis, sender, stream)
+	wk := oneTimeWrapKey(shared, b.OneTime, lis, sender, stream, challenge)
 	defer clear(wk[:])
 	for _, wrap := range b.Wraps {
 		pt, err := keyed.SymmetricOpen(wk[:], wrap)

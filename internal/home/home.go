@@ -76,9 +76,47 @@ type State struct {
 	// Sent counts the carriers and data bytes this home has sent.
 	SentCarriers uint64 `json:"sentCarriers,omitempty"`
 	SentBytes    uint64 `json:"sentBytes,omitempty"`
+	// Bound are the trees made out to one reader (fund -to), by txid:
+	// the reader and the key id their outputs are locked under. A tree
+	// not here is plain postage.
+	Bound map[string]Binding `json:"bound,omitempty"`
 
 	path string
 }
+
+// Binding is a tree made out to one reader.
+type Binding struct {
+	// Reader is the reader's identity key, hex.
+	Reader string `json:"reader"`
+	// KeyID is the tree's key id, hex (wire.KeyIDLen bytes).
+	KeyID string `json:"keyId"`
+	// RawHex is the tree as the wallet broadcast it, kept until the tree
+	// is adopted: a run that stopped before its block adopts it by its
+	// txid on the next run.
+	RawHex string `json:"rawHex,omitempty"`
+	// Fee is the fee policy the tree's sweep reserve was sized at; the
+	// sweep pays at it, so a rate raised later cannot leave the reserve
+	// short and the tree unsweepable.
+	Fee *ReserveFee `json:"fee,omitempty"`
+}
+
+// ReserveFee is a fee rate (Sats over Bytes) and its floor.
+type ReserveFee struct {
+	Sats  uint64 `json:"sats"`
+	Bytes uint64 `json:"bytes"`
+	Floor uint64 `json:"floor"`
+}
+
+// Bind records tree txid as made out to reader under key id kid.
+func (s *State) Bind(txid string, b Binding) {
+	if s.Bound == nil {
+		s.Bound = map[string]Binding{}
+	}
+	s.Bound[txid] = b
+}
+
+// reader is the reader a tree is made out to, or "" for plain postage.
+func (s *State) reader(txid string) string { return s.Bound[txid].Reader }
 
 const (
 	configFile = "config.json"
@@ -139,29 +177,37 @@ func (s *State) Save() error {
 	return writeAtomic(s.path, append(raw, '\n'))
 }
 
-// Remaining is how many carriers the mined trees can still fund.
+// Remaining is how many carriers the mined plain trees can still fund.
 func (s *State) Remaining() uint64 { return s.RemainingFrom(0) }
 
-// RemainingFrom is how many carriers the trees mined at height or above
-// can still fund.
-func (s *State) RemainingFrom(height uint32) uint64 {
+// RemainingFrom is how many carriers the plain trees mined at height or
+// above can still fund.
+func (s *State) RemainingFrom(height uint32) uint64 { return s.RemainingFor("", height) }
+
+// RemainingFor is RemainingFrom for the trees made out to reader (hex),
+// or the plain trees when reader is "".
+func (s *State) RemainingFor(reader string, height uint32) uint64 {
 	var n uint64
 	for i := range s.Trees {
-		if t := &s.Trees[i]; t.BumpHex != "" && t.Height >= height {
+		if t := &s.Trees[i]; t.BumpHex != "" && t.Height >= height && s.reader(t.Txid) == reader {
 			n += uint64(t.Remaining())
 		}
 	}
 	return n
 }
 
-// NextTree is the first mined tree with an output left, or nil.
+// NextTree is the first mined plain tree with an output left, or nil.
 func (s *State) NextTree() *funding.Tree { return s.NextTreeFrom(0) }
 
-// NextTreeFrom is the first tree mined at height or above with an output
-// left, or nil.
-func (s *State) NextTreeFrom(height uint32) *funding.Tree {
+// NextTreeFrom is the first plain tree mined at height or above with an
+// output left, or nil.
+func (s *State) NextTreeFrom(height uint32) *funding.Tree { return s.NextTreeFor("", height) }
+
+// NextTreeFor is NextTreeFrom for the trees made out to reader (hex), or
+// the plain trees when reader is "".
+func (s *State) NextTreeFor(reader string, height uint32) *funding.Tree {
 	for i := range s.Trees {
-		if t := &s.Trees[i]; t.BumpHex != "" && t.Height >= height && t.Remaining() > 0 {
+		if t := &s.Trees[i]; t.BumpHex != "" && t.Height >= height && t.Remaining() > 0 && s.reader(t.Txid) == reader {
 			return t
 		}
 	}

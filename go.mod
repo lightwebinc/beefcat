@@ -4,7 +4,7 @@ go 1.27.2
 
 require (
 	github.com/bsv-blockchain/go-sdk v1.7.11
-	github.com/lightwebinc/bcommon v0.52.4-0.20261217234911-1a828022c664
+	github.com/lightwebinc/bcommon v0.53.0
 	github.com/lightwebinc/bcommon/devkit v0.2.4
 )
 
