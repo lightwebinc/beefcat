@@ -41,9 +41,10 @@ stopping at the first that fails:
 | 12 | With `-max-age` or `-min-conf`: the funding transaction lies no more blocks below your header source's tip than you allow, and has the confirmations you require | `REFUSED-STALE` |
 | 13 | With `-unspent`: the chain view shows the funding output unspent, or spent by this carrier | `REFUSED-RETRACTED` |
 | 14 | With `-seen`: the funding transaction was mined no lower than the height your record of outputs you accepted carriers on was cleared to, and the funding output is not in that record | `REFUSED-STALE`, `REFUSED-REPLAY`, `REFUSED-FORK` |
-| 15 | The sender is one you pinned with `-k`, if you pinned any | `REFUSED-UNTRUSTED` |
+| 15 | The sender is one you pinned with `-k`, if you pinned any (for a bound stream, at check 18) | `REFUSED-UNTRUSTED` |
 | 16 | Sealed: the first carrier holds a well-formed seal block, and one of its wraps opens with your identity to the key its commitment names (skipped with `-sealed-ok`) | `REFUSED-DECODE`, `REFUSED-SEALED` |
 | 17 | Sealed: the carrier's ciphertext opens under that key at its own sequence | `REFUSED-DECODE` |
+| 18 | Bound, opened: on the first carrier the stream key is the one the identity inside makes out to you, and that identity is one you pinned with `-k`; on every carrier the funding output is postage that identity made out to you. With `-bound`: the stream is bound, and opened | `REFUSED-UNBOUND`, `REFUSED-UNTRUSTED` |
 
 Only then is the carrier's data written. After the carrier that signs
 itself as the last:

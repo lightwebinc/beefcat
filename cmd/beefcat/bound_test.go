@@ -1,0 +1,156 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+
+	"github.com/lightwebinc/beefcat/internal/home"
+	"github.com/lightwebinc/beefcat/send"
+	"github.com/lightwebinc/beefcat/wire"
+)
+
+func (r *rig) fundTo(h, reader string, n int) {
+	r.t.Helper()
+	code, o, e := cat(r.t, nil, "fund", "-home", h, "-n", strconv.Itoa(n), "-to", reader)
+	if code != 0 || !strings.Contains(string(o), "made out to "+reader) {
+		r.t.Fatalf("fund -to: %d\n%s\n%s", code, o, e)
+	}
+}
+
+// A bound stream verifies at its reader, with the sender found inside; it
+// does not name the sender on the path; it is refused by every other
+// reader; and a reader that takes only bound streams refuses one it cannot
+// open, and a plain one.
+func TestBoundStream(t *testing.T) {
+	r := newRig(t, 2)
+	grace, gk := r.readerHome()
+	danny, dk := r.readerHome()
+	r.fundTo(r.home, gk, 4)
+	data := random(2500)
+	s := r.stream(data, "-to", gk, "-bound", "-chunk", "1K")
+	id, _ := hex.DecodeString(r.key)
+	if bytes.Contains(s, id) {
+		t.Fatal("the sender's identity key is in the stream")
+	}
+	ver := func(s []byte, args ...string) (int, []byte, string) {
+		return cat(t, s, append([]string{"verify", "-network", "regtest", "-headers", r.url}, args...)...)
+	}
+	code, out, e := ver(s, "-home", grace, "-bound", "-k", r.key)
+	if code != 0 || !bytes.Equal(out, data) || !strings.Contains(e, "bound       yes: the sender was hidden") || !strings.Contains(e, r.key) {
+		t.Fatalf("grace: exit %d\n%s", code, e)
+	}
+	code, out, e = ver(s, "-home", danny)
+	if out = refused(t, "REFUSED-SEALED", code, out, e); len(out) != 0 {
+		t.Fatalf("danny opened it:\n%s", e)
+	}
+	// A relay: verified, nothing opened, the binding not checked.
+	none := filepath.Join(t.TempDir(), "none")
+	if code, out, e := ver(s, "-sealed-ok", "-home", none); code != 0 || len(out) != 0 || !strings.Contains(e, "bound       yes, not checked") {
+		t.Fatalf("relay: exit %d\n%s", code, e)
+	}
+	code, out, e = ver(s, "-sealed-ok", "-bound", "-home", none)
+	refused(t, "REFUSED-UNBOUND", code, out, e)
+	// Pinned to someone else at grace: untrusted, by the sender inside.
+	code, out, e = ver(s, "-home", grace, "-k", dk)
+	refused(t, "REFUSED-UNTRUSTED", code, out, e)
+	// -bound refuses a plain stream.
+	plain := r.stream([]byte("plain\n"), "-to", gk)
+	code, out, e = ver(plain, "-home", grace, "-bound")
+	refused(t, "REFUSED-UNBOUND", code, out, e)
+	// A sealed stream to danny can spend no postage made out to grace.
+	if code, _, e := cat(t, []byte("x"), "-home", r.home, "-o", filepath.Join(t.TempDir(), "x"), "-to", dk, "-bound"); code == 0 || !strings.Contains(e, "postage made out to "+dk+" for 0") {
+		t.Fatalf("bound to danny on grace's postage: %d\n%s", code, e)
+	}
+	// Plain sends do not spend bound postage, and bound sends not plain.
+	if _, o, _ := cat(t, nil, "status", "-home", r.home); !strings.Contains(string(o), "made out to "+gk) {
+		t.Fatalf("status:\n%s", o)
+	}
+}
+
+// A sender that claims another's identity inside a bound stream is refused
+// at the reader: the stream key is not the one that identity makes out to
+// it.
+func TestBoundImpersonation(t *testing.T) {
+	r := newRig(t, 2)
+	grace, gk := r.readerHome()
+	mallory := r.newHome(2)
+	r.fundTo(mallory, gk, 2)
+	g := &global{home: mallory, cfg: home.Config{Network: "regtest"}}
+	h, err := g.openHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg := h.e.Signer()
+	gb, _ := hex.DecodeString(gk)
+	reader, _ := ec.PublicKeyFromBytes(gb)
+	var rk [33]byte
+	copy(rk[:], gb)
+	victim, _ := hex.DecodeString(r.key)
+	snd := &send.Sender{Wallet: sg, Originator: sg.Originator, State: h.st, Readers: [][33]byte{rk}, Bound: reader}
+	copy(snd.Identity[:], victim) // the claim
+	var buf bytes.Buffer
+	if _, err := snd.Stream(context.Background(), strings.NewReader("i am r\n"), &buf); err != nil {
+		t.Fatal(err)
+	}
+	h.close()
+	code, out, e := cat(t, buf.Bytes(), "verify", "-network", "regtest", "-headers", r.url, "-home", grace)
+	if out = refused(t, "REFUSED-UNBOUND", code, out, e); len(out) != 0 || !strings.Contains(e, "not the one") {
+		t.Fatalf("impersonation:\n%s", e)
+	}
+}
+
+// A bound tree is swept with the derivation it was made out under.
+func TestSweepBoundTree(t *testing.T) {
+	r := newRig(t, 2)
+	_, gk := r.readerHome()
+	r.fundTo(r.home, gk, 2)
+	st, err := os.ReadFile(filepath.Join(r.home, "state.json"))
+	if err != nil || !bytes.Contains(st, []byte(`"bound"`)) {
+		t.Fatalf("no binding recorded: %v", err)
+	}
+	code, o, e := cat(t, nil, "sweep", "-home", r.home, "-yes")
+	if code != 0 || strings.Count(string(o), "swept tree") != 2 {
+		t.Fatalf("sweep: %d\n%s\n%s", code, o, e)
+	}
+}
+
+// A bound stream sent live to its reader's listener: forward secret,
+// bound, and its recording does not open with the reader's identity key.
+// A relay that strips the greeting is refused.
+func TestBoundLive(t *testing.T) {
+	r := newRig(t, 2)
+	grace, gk := r.readerHome()
+	r.fundTo(r.home, gk, 4)
+	pl, pr := freePort(t), freePort(t)
+	done := listenOnce(t, r, pl, "-home", grace, "-bound", "-k", r.key)
+	rec, stop := relay(t, pr, pl, func(g wire.Greeting) wire.Greeting { return g })
+	data := []byte("bound and live\n")
+	if code, e := dial(t, data, "-home", r.home, "-to", gk, "-bound", "127.0.0.1", pr); code != 0 || !strings.Contains(e, "forward secret") {
+		t.Fatalf("send: %d\n%s", code, e)
+	}
+	code, out, e := done()
+	if code != 0 || !bytes.Equal(out, data) || !strings.Contains(e, "forward secret, nothing kept") || !strings.Contains(e, "bound       yes: the sender") {
+		t.Fatalf("listener: exit %d\n%s", code, e)
+	}
+	stop()
+	vc, vout, ve := cat(t, rec.Bytes(), "verify", "-network", "regtest", "-headers", r.url, "-home", grace)
+	if vout = refused(t, "REFUSED-SEALED", vc, vout, ve); len(vout) != 0 {
+		t.Fatalf("the identity key opened the recording:\n%s", ve)
+	}
+	pl, pr = freePort(t), freePort(t)
+	done = listenOnce(t, r, pl, "-home", grace, "-bound")
+	_, stop = relay(t, pr, pl, func(g wire.Greeting) wire.Greeting { g.Signed, g.Signature = false, nil; return g })
+	if code, e := dial(t, data, "-home", r.home, "-to", gk, "-bound", "127.0.0.1", pr); code == 0 || !strings.Contains(e, "did not sign its greeting") {
+		t.Fatalf("relay: %d\n%s", code, e)
+	}
+	stop()
+	_, _, _ = done()
+}

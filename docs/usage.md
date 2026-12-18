@@ -35,6 +35,7 @@ are always printed.
 | `-chunk SIZE` | `4M` | data per carrier, at most 4M; bytes, or with `K` or `M` |
 | `-lines` | off | one carrier per line of input, sent as each line arrives |
 | `-to KEY` | none | seal the data to a reader's identity key; repeat, or separate several with commas, up to 16 |
+| `-bound` | off | send a bound stream to the one `-to` reader: sealed, the sender hidden on the path, on postage made out to that reader (`fund -to`) |
 | `-listener KEY` | the one `-to` key | the far end's identity key: refuse a far end whose greeting this key did not sign |
 | `-any-listener` | off | with one `-to` key, take a far end that is not that reader (no identity, or another key); the stream is then not forward secret |
 | `-w DURATION` | `2m` | how long to wait for the far end to take a write, and for its verdict |
@@ -71,6 +72,15 @@ sender with no `-to` stops before spending anything if the far end takes
 only sealed streams, and a sender adopts the far end's `-max-age` when it
 is stricter than its own. A stream written with `-o` answers no
 challenge: it is a recording.
+
+`-bound` hides the sender: the header names a stream key the wallet
+derives for this stream and this reader, and the identity travels inside
+the sealed data, so a relay checks the signature, the order and the
+postage without learning who sent it. The reader checks the stream key
+and every carrier's postage against the identity inside
+(`REFUSED-UNBOUND`). It takes exactly one `-to` key and postage made out
+to it; over a connection that reader is the listener. A sealed first
+carrier of a bound stream carries 65 more bytes, each later one 16.
 
 **Forward secrecy covers only a stream sent live to a listener you know
 by its identity key.** A recording (`-o`), any reader other than the
@@ -118,6 +128,7 @@ been spent.
 | `-sealed` | off | with `-l`, take only sealed streams, and say so in the greeting |
 | `-sealed-ok` | off | take a sealed stream without opening it: check everything and write none of its data; a plain stream is written as usual |
 | `-wallet URL` | the home's key | the BRC-100 wallet that opens sealed streams; without one, the home's identity |
+| `-bound` | off | take only bound streams: sealed to you, the sender hidden inside, on postage made out to you |
 | `-k KEY` | none | the sender's identity key; repeat, or separate several with commas. Any other sender is refused |
 | `-unspent` | off | also ask the chain view whether each funding output is spent by another transaction, and refuse data its sender retracted |
 | `-save FILE` | | write the data to FILE only if the whole stream verified, instead of standard output; FILE must not exist |
@@ -252,6 +263,14 @@ fund address from your own wallet, then import that payment:
 | `-coinbase` | mine coinbase to the fund address on a local chain. Coinbase: only on a regtest chain you run, for development and tests. It needs the node's JSON-RPC (`-rpc URL`, here or recorded by `init`) and an `asset:URL` chain view; `init -devchain` records both |
 
 `fund -n 0 -txid TXID` imports a payment and mints nothing.
+
+`fund -to KEY -n N` makes postage out to one reader: each tree's outputs
+are locked to a key only that reader can tie to you (a random key id per
+tree), and counts only toward `-bound` streams to it. Sending to a
+thousand readers this way costs a thousand trees, and a first contact
+waits a block for its tree. `status` shows which reader each tree is made
+out to; `sweep` recovers bound trees as it does plain ones. The coins
+that paid for a tree can still be followed on the chain.
 
 With `-max-age N` only postage mined within N blocks of the tip counts
 toward `-n`, and what is missing is minted fresh. Older postage stays in

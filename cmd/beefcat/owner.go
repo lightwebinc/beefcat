@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,8 +13,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
@@ -239,6 +242,9 @@ func cmdStatus(ctx context.Context, g *global, args []string) error {
 				state += " (not mined yet)"
 			}
 		}
+		if b, ok := st.Bound[t.Txid]; ok {
+			state += ", made out to " + b.Reader
+		}
 		_, _ = fmt.Fprintf(out, "tree         %s %d of %d left, %s\n", t.Txid, t.Remaining(), t.Count, state)
 	}
 	for _, p := range st.Pending {
@@ -272,6 +278,36 @@ type engine struct {
 	chain *nodeapi.Sources
 	payer *producer.Payer
 	trees *producer.Trees
+	// bindTo, when set, makes every tree minted out to this reader
+	// (fund -to). kids remembers each such tree's key id by its funding
+	// key, so Prepare can record it whatever order trees are signed in.
+	bindTo *ec.PublicKey
+	kidMu  sync.Mutex
+	kids   map[string][wire.KeyIDLen]byte
+}
+
+// treeParams are the carrier parameters a recorded tree is locked and
+// swept under: plain, or made out to its reader.
+func treeParams(st *home.State, txid string) (carrier.Params, error) {
+	b, ok := st.Bound[txid]
+	if !ok {
+		return wire.Params, nil
+	}
+	rk, err := hex.DecodeString(b.Reader)
+	if err != nil {
+		return carrier.Params{}, err
+	}
+	reader, err := ec.PublicKeyFromBytes(rk)
+	if err != nil {
+		return carrier.Params{}, fmt.Errorf("tree %s: its reader in the home's record: %w", txid, err)
+	}
+	kb, err := hex.DecodeString(b.KeyID)
+	if err != nil || len(kb) != wire.KeyIDLen {
+		return carrier.Params{}, fmt.Errorf("tree %s: its key id in the home's record is not %d bytes of hex", txid, wire.KeyIDLen)
+	}
+	var kid [wire.KeyIDLen]byte
+	copy(kid[:], kb)
+	return wire.BoundFunding(reader, kid), nil
 }
 
 // treeState gives producer.Trees the home's record. There is no current
@@ -330,12 +366,39 @@ func (g *global) engine(ctx context.Context, h *opened, wait time.Duration) (*en
 	e.trees = &producer.Trees{
 		Payer: e.payer, State: treeState{e}, Identity: sg.IdentityHex(), Sats: treeSats, Funder: "pool",
 		Lock: func(ctx context.Context) (*script.Script, error) {
-			return carrier.FundingLock(ctx, sg, sg.Originator, wire.Params)
+			if e.bindTo == nil {
+				return carrier.FundingLock(ctx, sg, sg.Originator, wire.Params)
+			}
+			// Each tree made out to a reader has a key id of its own, so
+			// no two of them share a key an observer could link.
+			var kid [wire.KeyIDLen]byte
+			if _, err := rand.Read(kid[:]); err != nil {
+				return nil, err
+			}
+			lock, err := carrier.FundingLock(ctx, sg, sg.Originator, wire.BoundFunding(e.bindTo, kid))
+			if err != nil {
+				return nil, err
+			}
+			key, _ := carrier.DecodeFunding(lock, wire.FundingTag)
+			e.kidMu.Lock()
+			if e.kids == nil {
+				e.kids = map[string][wire.KeyIDLen]byte{}
+			}
+			e.kids[hex.EncodeToString(key.Compressed())] = kid
+			e.kidMu.Unlock()
+			return lock, nil
 		},
 		Change: sg.FundScript,
 		// A funding tree is published nowhere: every carrier carries its own.
 		Facade: unicast.Kept(), Topic: "tm_beefcat_kept",
 		Prepare: func(tree funding.Tree, coin bwallet.Output) error {
+			if e.bindTo != nil {
+				b, err := e.binding(tree)
+				if err != nil {
+					return err
+				}
+				h.st.Bind(tree.Txid, b)
+			}
 			h.st.Pending = append(h.st.Pending, home.Pending{Tree: tree, Coin: coin})
 			if err := h.st.Save(); err != nil {
 				h.st.DropPending(tree.Txid)
@@ -345,6 +408,26 @@ func (g *global) engine(ctx context.Context, h *opened, wait time.Duration) (*en
 		},
 	}
 	return e, nil
+}
+
+// binding is the record of a tree minted out to e.bindTo: its key id, found
+// by the key its first output is locked to.
+func (e *engine) binding(tree funding.Tree) (home.Binding, error) {
+	tx, err := funding.Rebuild(tree.RawHex, "", "")
+	if err != nil || len(tx.Outputs) == 0 {
+		return home.Binding{}, fmt.Errorf("funding tree %s: %v", tree.Txid, err)
+	}
+	key, ok := carrier.DecodeFunding(tx.Outputs[0].LockingScript, wire.FundingTag)
+	if !ok {
+		return home.Binding{}, fmt.Errorf("funding tree %s: output 0 is not a funding output", tree.Txid)
+	}
+	e.kidMu.Lock()
+	kid, ok := e.kids[hex.EncodeToString(key.Compressed())]
+	e.kidMu.Unlock()
+	if !ok {
+		return home.Binding{}, fmt.Errorf("funding tree %s: its key id was not made by this run", tree.Txid)
+	}
+	return home.Binding{Reader: hex.EncodeToString(e.bindTo.Compressed()), KeyID: wire.KeyID(kid)}, nil
 }
 
 // recover settles every tree a run signed and did not record as mined.
@@ -533,9 +616,14 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 	wait := fs.Duration("wait", 30*time.Minute, "how long to wait for the block that mines the tree")
 	var maxAge blockSpan
 	fs.Var(&maxAge, "max-age", "count only postage no older than this toward N, and mint what is missing. "+maxAgeUsage)
+	var to keyList
+	fs.Var(&to, "to", "make the postage out to this reader's identity key (66 hex characters): it counts only at that reader, for streams sent with -bound")
 	pos, err := g.parse(fs, args)
 	if err != nil {
 		return err
+	}
+	if len(to) > 1 {
+		return usage("-to: postage is made out to one reader at a time")
 	}
 	switch {
 	case len(pos) > 0:
@@ -563,6 +651,13 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 	}
 	if err := e.recover(ctx); err != nil {
 		return err
+	}
+	reader := ""
+	if len(to) == 1 {
+		if e.bindTo, err = ec.PublicKeyFromBytes(to[0][:]); err != nil {
+			return usage("-to %x: %v", to[0], err)
+		}
+		reader = hex.EncodeToString(to[0][:])
 	}
 	sg := h.e.Signer()
 	switch {
@@ -648,7 +743,7 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 		if err := cutoff(); err != nil {
 			return err
 		}
-		young := h.st.RemainingFrom(minHeight)
+		young := h.st.RemainingFor(reader, minHeight)
 		if young >= uint64(*n) { //nolint:gosec // checked non-negative
 			break
 		}
@@ -662,7 +757,7 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 		}
 		// The tree is mined a block from now, when the window has moved
 		// on by one: it is sized against the postage still inside then.
-		count := int(uint64(*n) - h.st.RemainingFrom(nextMin)) //nolint:gosec // checked non-negative
+		count := int(uint64(*n) - h.st.RemainingFor(reader, nextMin)) //nolint:gosec // checked non-negative
 		if count > mint.MaxFundingOutputs {
 			count = mint.MaxFundingOutputs
 		}
@@ -686,6 +781,11 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 		if len(h.st.Trees) == before || h.st.Trees[len(h.st.Trees)-1].BumpHex == "" {
 			return fmt.Errorf("the funding tree was broadcast and is not recorded as mined; run `beefcat fund%s` again", ageFlag)
 		}
+	}
+	if reader != "" {
+		_, _ = fmt.Fprintf(g.stdout, "postage made out to %s for %d carrier(s); pool %d output(s), %d sat\n",
+			reader, h.st.RemainingFor(reader, minHeight), h.e.Pool.Count(), h.e.Pool.Balance())
+		return nil
 	}
 	if maxAge > 0 {
 		_, _ = fmt.Fprintf(g.stdout, "postage for %d carrier(s) no more than %d block(s) old, %d in all; pool %d output(s), %d sat\n",
@@ -862,7 +962,12 @@ func cmdSweep(ctx context.Context, g *global, args []string) error {
 			e.payer.GiveBack()
 			return err
 		}
-		tx, err = carrier.SweepAt(ctx, sg, sg.Originator, wire.Params, tree, vouts, fee.Tx, fee.Vout, fee.Unlocker, change, fees)
+		params, err := treeParams(st, id)
+		if err != nil {
+			e.payer.GiveBack()
+			return err
+		}
+		tx, err = carrier.SweepAt(ctx, sg, sg.Originator, params, tree, vouts, fee.Tx, fee.Vout, fee.Unlocker, change, fees)
 		if err != nil {
 			e.payer.GiveBack()
 			return fmt.Errorf("sweep of tree %s: %w", id, err)

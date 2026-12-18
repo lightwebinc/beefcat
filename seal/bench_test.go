@@ -20,7 +20,7 @@ func BenchmarkSealOpen(b *testing.B) {
 	s, r := person(t), person(t)
 	b.Run("identity", func(b *testing.B) {
 		for range b.N {
-			k, _ := New(ctx, s, "b", [16]byte{}, s.id, [][33]byte{r.id}, nil)
+			k, _ := New(ctx, s, "b", [16]byte{}, s.id, [][33]byte{r.id}, nil, false)
 			if _, err := Open(ctx, r, "b", s.id, [16]byte{}, k.Block); err != nil {
 				b.Fatal(err)
 			}
@@ -29,7 +29,7 @@ func BenchmarkSealOpen(b *testing.B) {
 	b.Run("one-time", func(b *testing.B) {
 		for range b.N {
 			ot, _ := ec.NewPrivateKey()
-			k, _ := New(ctx, s, "b", [16]byte{}, s.id, [][33]byte{r.id}, &Live{Listener: r.id, OneTime: ot.PubKey()})
+			k, _ := New(ctx, s, "b", [16]byte{}, s.id, [][33]byte{r.id}, &Live{Listener: r.id, OneTime: ot.PubKey()}, false)
 			if _, err := OpenOneTime(ot, s.id, [16]byte{}, k.Block); err != nil {
 				b.Fatal(err)
 			}

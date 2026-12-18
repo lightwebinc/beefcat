@@ -179,3 +179,32 @@ func TestSignedGreeting(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundHeaderAndPrefix(t *testing.T) {
+	h := Header{Sealed: true, Bound: true, Seq: 0}
+	got, _, err := Parse(append(SealBlock{Wraps: [][]byte{make([]byte, WrapLen)}}.Append(h.Append(nil)), make([]byte, TagLen)...))
+	if err != nil || !got.Bound || !got.Sealed {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, _, err := Parse(Header{Bound: true, Seq: 1}.Append(nil)); !errors.Is(err, ErrPayload) {
+		t.Fatalf("bound and not sealed: %v", err)
+	}
+	p := BoundPrefix{Identity: [33]byte{2, 9}, Stream: [KeyIDLen]byte{7}, Tree: [KeyIDLen]byte{5}}
+	for _, seq := range []uint64{0, 3} {
+		b := append(p.Append(nil, seq), "data"...)
+		want := BoundLen
+		if seq == 0 {
+			want = BoundFirstLen
+		}
+		if len(b) != want+4 {
+			t.Fatalf("seq %d: %d bytes", seq, len(b))
+		}
+		q, rest, err := ParseBoundPrefix(seq, b)
+		if err != nil || string(rest) != "data" || q.Tree != p.Tree || (seq == 0 && (q.Identity != p.Identity || q.Stream != p.Stream)) {
+			t.Fatalf("seq %d: %+v %q %v", seq, q, rest, err)
+		}
+		if _, _, err := ParseBoundPrefix(seq, b[:want-1]); !errors.Is(err, ErrPayload) {
+			t.Fatalf("seq %d short: %v", seq, err)
+		}
+	}
+}

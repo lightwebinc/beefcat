@@ -20,7 +20,7 @@ func TestOneTimeWrap(t *testing.T) {
 	ot, _ := ec.NewPrivateKey()
 	stream := [16]byte{9}
 	live := &Live{Listener: listener.id, OneTime: ot.PubKey()}
-	k, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{listener.id, other.id}, live)
+	k, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{listener.id, other.id}, live, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,28 @@ func TestOneTimeWrap(t *testing.T) {
 		}
 	}
 	// The listener must be a reader.
-	if _, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{other.id}, live); err == nil {
+	if _, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{other.id}, live, false); err == nil {
 		t.Error("a live listener outside the readers was taken")
+	}
+}
+
+// An anonymous seal's wraps open with the reader's wallet and the
+// one-time key as the sender, not with the sender's identity.
+func TestAnonymousWraps(t *testing.T) {
+	ctx := context.Background()
+	sender, reader := person(t), person(t)
+	stream := [16]byte{4}
+	k, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{reader.id}, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !k.Block.HasOneTime {
+		t.Fatal("no one-time key in an anonymous block")
+	}
+	if _, err := Open(ctx, reader, "test", k.Block.OneTime, stream, k.Block); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, reader, "test", sender.id, stream, k.Block); !errors.Is(err, ErrNotForYou) {
+		t.Fatalf("opened as from the sender's identity: %v", err)
 	}
 }

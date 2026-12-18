@@ -44,6 +44,8 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	sdkhash "github.com/bsv-blockchain/go-sdk/primitives/hash"
+	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
 	"github.com/lightwebinc/bcommon/carrier"
@@ -76,7 +78,16 @@ const (
 	// reader holds a key for; or a plain stream where the reader takes
 	// only sealed ones.
 	RefusedSealed verify.Code = "REFUSED-SEALED"
+	// RefusedUnbound is a bound stream whose stream key or postage is not
+	// made out to this reader by the sender inside it; or a stream that
+	// is not bound where the reader takes only bound ones.
+	RefusedUnbound verify.Code = "REFUSED-UNBOUND"
 )
+
+// Binder recomputes, with the reader's own wallet, the key a sender's
+// identity derives under wire.Protocol and keyID with this reader as
+// counterparty: a bound stream's stream key and its trees' funding keys.
+type Binder func(ctx context.Context, identity [33]byte, keyID string) (*ec.PublicKey, error)
 
 // Opener finds a sealed stream's key: the reader's own wrap among those
 // in the seal block. It answers seal.ErrNotForYou when there is none; any
@@ -153,6 +164,11 @@ type Options struct {
 	// its data is written.
 	Opener   Opener
 	SealedOK bool
+	// Binder checks a bound stream's keys once it is opened. Without one a
+	// bound stream that opens is refused: its sender cannot be told.
+	Binder Binder
+	// BoundOnly refuses a stream that is not bound to this reader.
+	BoundOnly bool
 	// OneTime is a live listener's one-time private key for this
 	// connection, the one its signed greeting carried. A stream sealed to
 	// it with a one-time wrap opens with it and no wallet call; it is held
@@ -203,6 +219,10 @@ type Summary struct {
 	// OneTime reports a stream opened from its one-time wrap: forward
 	// secret, nothing kept opens it again.
 	OneTime bool
+	// Bound reports a bound stream; BoundChecked that its stream key and
+	// every carrier's postage were found made out to this reader by the
+	// sender inside, Identity then being that sender.
+	Bound, BoundChecked bool
 }
 
 // Refusal is a verdict: the stream did not verify. Carrier is the index of
@@ -295,6 +315,9 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 		}
 	}()
 	var zero, firstChallenge [32]byte
+	// A bound stream's sender, once opened, and the keys recomputed for it.
+	var sender, headKey [33]byte
+	bound := map[string]*ec.PublicKey{}
 	// A verdict is given only once everything accepted before it is
 	// recorded and written, so what it says was written, was.
 	refuse := func(code verify.Code, format string, args ...any) (Summary, error) {
@@ -416,19 +439,23 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 		case first && h.Seq != 0:
 			return refuse(verify.RefusedSeq, "the stream begins at sequence %d, not 0: carriers before it are missing", h.Seq)
 		case first:
-		case h.Identity != s.Identity:
-			return refuse(verify.RefusedKey, "signed by %x, but the stream began under %x", h.Identity, s.Identity)
+		case h.Identity != headKey:
+			return refuse(verify.RefusedKey, "signed by %x, but the stream began under %x", h.Identity, headKey)
 		case h.Stream != s.Stream:
 			return refuse(verify.RefusedSeq, "belongs to stream %x, not %x: carriers of another stream were spliced in", h.Stream, s.Stream)
 		case h.Seq != uint64(n): //nolint:gosec // a count
 			return refuse(verify.RefusedSeq, "sequence %d where %d was due: carriers are missing, repeated or out of order", h.Seq, n)
-		case h.Sealed != s.Sealed:
-			return refuse(verify.RefusedDecode, "a stream's carriers are all sealed or none are: carrier %d is not like the first", n)
+		case h.Sealed != s.Sealed || h.Bound != s.Bound:
+			return refuse(verify.RefusedDecode, "a stream's carriers are all sealed or none are, and all bound or none are: carrier %d is not like the first", n)
 		case h.Challenge != firstChallenge:
 			return refuse(verify.RefusedSeq, "carrier %d answers another challenge than the first: carriers of another stream were spliced in", n)
 		}
 		if first {
-			s.Sealed, firstChallenge = h.Sealed, h.Challenge
+			s.Sealed, s.Bound, firstChallenge = h.Sealed, h.Bound, h.Challenge
+			headKey = h.Identity
+			if o.BoundOnly && !h.Bound {
+				return refuse(RefusedUnbound, "this stream is not bound to you, and you take only bound streams (-bound)")
+			}
 			takenRecorded := o.Recorded && h.Challenge == zero
 			if o.Live && h.Challenge != o.Challenge && !takenRecorded {
 				if h.Challenge == zero {
@@ -513,7 +540,7 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 		// Trust is asked last, of a carrier that verified in full, so
 		// "untrusted" always means: genuine, and not from a sender you
 		// pinned.
-		if len(o.Trusted) > 0 && !trusted(o.Trusted, h.Identity) {
+		if !h.Bound && len(o.Trusted) > 0 && !trusted(o.Trusted, h.Identity) {
 			return refuse(RefusedUntrusted, "this data verified, but its sender %x is not a key you pinned", h.Identity)
 		}
 		data := c.data
@@ -532,7 +559,15 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 				case o.Opener == nil:
 					return refuse(RefusedSealed, "this data verified and is sealed to %d reader(s); you gave no key to open it with (-home with an identity, or -wallet), or -sealed-ok to check it without opening", len(b.Wraps))
 				default:
-					k, err := o.Opener(ctx, h.Identity, h.Stream, b)
+					from := h.Identity
+					if h.Bound {
+						// A bound stream's wraps are from its one-time key.
+						if !b.HasOneTime {
+							return refuse(verify.RefusedDecode, "a bound stream's seal block has no one-time key")
+						}
+						from = b.OneTime
+					}
+					k, err := o.Opener(ctx, from, h.Stream, b)
 					switch {
 					case errors.Is(err, seal.ErrNotForYou):
 						return refuse(RefusedSealed, "this data verified and is sealed to %d reader(s), none of them you (or your wallet would not decrypt for beefcat)", len(b.Wraps))
@@ -554,8 +589,77 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 				data = p
 			}
 		}
+		if h.Bound {
+			if key == nil {
+				switch {
+				case o.BoundOnly:
+					return refuse(RefusedUnbound, "this bound stream was not opened, so its postage cannot be found made out to you")
+				case len(o.Trusted) > 0:
+					return refuse(RefusedUntrusted, "this bound stream hides its sender inside, and it was not opened: no sender to compare with the keys you pinned")
+				}
+			} else {
+				pre, rest, err := wire.ParseBoundPrefix(h.Seq, data)
+				if err != nil {
+					return refuse(verify.RefusedDecode, "%v", err)
+				}
+				data = rest
+				if o.Binder == nil {
+					if ferr := flush(); ferr != nil {
+						return s, ferr
+					}
+					return s, errors.New("a bound stream opened with no way to check its keys")
+				}
+				bind := func(kid [wire.KeyIDLen]byte) (*ec.PublicKey, error) {
+					id := wire.KeyID(kid)
+					if k, ok := bound[id]; ok {
+						return k, nil
+					}
+					k, err := o.Binder(ctx, sender, id)
+					if err == nil {
+						bound[id] = k
+					}
+					return k, err
+				}
+				if first {
+					sender = pre.Identity
+					k, err := bind(pre.Stream)
+					if err != nil {
+						if ferr := flush(); ferr != nil {
+							return s, ferr
+						}
+						return s, fmt.Errorf("carrier %d: recomputing the stream key: %w", n, err)
+					}
+					var hk [33]byte
+					copy(hk[:], k.Compressed())
+					if hk != h.Identity {
+						return refuse(RefusedUnbound, "the stream key %x is not the one %x makes out to you: the sender inside is not the one who signed", h.Identity, sender)
+					}
+					if len(o.Trusted) > 0 && !trusted(o.Trusted, sender) {
+						return refuse(RefusedUntrusted, "this data verified, but its sender %x is not a key you pinned", sender)
+					}
+				}
+				fk, err := bind(pre.Tree)
+				if err != nil {
+					if ferr := flush(); ferr != nil {
+						return s, ferr
+					}
+					return s, fmt.Errorf("carrier %d: recomputing the funding key: %w", n, err)
+				}
+				if !fk.IsEqual(c.fundKey) {
+					return refuse(RefusedUnbound, "funding output %s is not postage %x made out to you", c.outpoint, sender)
+				}
+			}
+		}
 		if first {
 			s.Identity, s.HaveIdentity, s.Pinned = h.Identity, true, len(o.Trusted) > 0
+			if h.Bound {
+				s.BoundChecked = key != nil
+				if key != nil {
+					s.Identity = sender
+				} else {
+					s.Pinned = false
+				}
+			}
 		}
 		// The output is recorded before the data is written, and stays
 		// recorded whatever becomes of the rest of the stream.
@@ -634,7 +738,9 @@ type checked struct {
 	header wire.Header
 	data   []byte
 	// funding is a failure of what the carrier spends, before SPV.
-	funding  *fail
+	funding *fail
+	// fundKey is a bound carrier's funding key, checked after opening.
+	fundKey  *ec.PublicKey
 	outpoint string
 	// op and txid are the funding output and this carrier's id, as a
 	// reader's record of outputs seen keeps them.
@@ -677,7 +783,11 @@ func check(ctx context.Context, frame []byte, o Options, headers chaintracker.Ch
 		return c
 	}
 	c.header, c.data = h, data
-	if err := car.Validate(wire.Params, h.Identity[:]); err != nil {
+	validate := func() error { return car.Validate(wire.Params, h.Identity[:]) }
+	if h.Bound {
+		validate = func() error { return validateBound(car, h.Identity) }
+	}
+	if err := validate(); err != nil {
 		switch {
 		case errors.Is(err, carrier.ErrMineable):
 			c.own = refusal(verify.RefusedMineable, "%v", err)
@@ -704,7 +814,16 @@ func check(ctx context.Context, frame []byte, o Options, headers chaintracker.Ch
 		return c
 	}
 	key, ok := carrier.DecodeFunding(src.Outputs[in.SourceTxOutIndex].LockingScript, wire.FundingTag)
-	if !ok || !key.IsEqual(car.LockingKey) {
+	switch {
+	case !ok:
+		c.funding = refusal(verify.RefusedDecode, "the input does not spend a beefcat funding output")
+		return c
+	case h.Bound:
+		// A bound tree is locked to a key only the reader can tie to the
+		// sender: checked once the stream is opened. SPV still checks the
+		// carrier's signature satisfies it.
+		c.fundKey = key
+	case !key.IsEqual(car.LockingKey):
 		c.funding = refusal(verify.RefusedDecode, "the input does not spend a beefcat funding output of the sender's")
 		return c
 	}
@@ -743,6 +862,39 @@ func check(ctx context.Context, frame []byte, o Options, headers chaintracker.Ch
 		}
 	}
 	return c
+}
+
+// validateBound is carrier.Validate for a bound carrier: its record is
+// locked to the stream key the header names itself, not to a key derived
+// from it. The checks and their order are Validate's (the payload was
+// parsed already).
+func validateBound(c *carrier.Carrier, key [33]byte) error {
+	if c.Tx.LockTime < carrier.LockTime {
+		return fmt.Errorf("%w: nLockTime %d", carrier.ErrMineable, c.Tx.LockTime)
+	}
+	if len(c.Tx.Inputs) == 0 {
+		return fmt.Errorf("%w: no inputs", carrier.ErrNotCarrier)
+	}
+	for i, in := range c.Tx.Inputs {
+		if in.SequenceNumber == transaction.MaxTxInSequenceNum {
+			return fmt.Errorf("%w: input %d is final", carrier.ErrMineable, i)
+		}
+	}
+	if err := carrier.CheckUnlocking(c.Tx); err != nil {
+		return err
+	}
+	k, err := guard.ParsePubKey(key[:])
+	if err != nil {
+		return fmt.Errorf("%w: stream key: %v", carrier.ErrIdentity, err)
+	}
+	if !k.IsEqual(c.LockingKey) {
+		return carrier.ErrLock
+	}
+	sig, err := ec.ParseDERSignature(c.Signature)
+	if err != nil || !sig.Verify(sdkhash.Sha256(c.Payload), c.LockingKey) {
+		return carrier.ErrSignature
+	}
+	return nil
 }
 
 // memoTracker asks the header source about a root once, however many

@@ -64,10 +64,13 @@ var (
 //	0       4     magic "BCAT"
 //	4       1     version, 2
 //	5       1     flags; bit 0 set on the last carrier of a stream,
-//	              bit 1 on every carrier of a sealed stream
+//	              bit 1 on every carrier of a sealed stream, bit 2 on
+//	              every carrier of a bound stream (sealed, its sender
+//	              hidden, its postage made out to its one reader)
 //	6       16    stream id, random per stream
 //	22      8     sequence, from 0
-//	30      33    the sender's identity key, compressed
+//	30      33    the sender's identity key, compressed; in a bound
+//	              stream the stream key in its place (BoundPrefix)
 //	63      32    the challenge the listener sent, or zero for a stream
 //	              made ahead of time
 //	95      ...   data, 0 to MaxData bytes; or, sealed, the seal block on
@@ -77,6 +80,7 @@ const (
 	Version    = 2
 	FlagLast   = 0x01
 	FlagSealed = 0x02
+	FlagBound  = 0x04
 	HeaderLen  = 95
 	// MaxData is the most data one carrier holds.
 	MaxData = 4 << 20
@@ -92,6 +96,7 @@ var Preamble = []byte("BEEFCAT\x02")
 type Header struct {
 	Last      bool
 	Sealed    bool
+	Bound     bool
 	Stream    [16]byte
 	Seq       uint64
 	Identity  [33]byte
@@ -110,6 +115,9 @@ func (h Header) Append(dst []byte) []byte {
 	flags := byte(0)
 	if h.Last {
 		flags |= FlagLast
+	}
+	if h.Bound {
+		flags |= FlagBound
 	}
 	if h.Sealed {
 		flags |= FlagSealed
@@ -132,11 +140,15 @@ func Parse(payload []byte) (Header, []byte, error) {
 	if payload[4] != Version {
 		return h, nil, fmt.Errorf("%w (it is %d)", ErrVersion, payload[4])
 	}
-	if payload[5]&^(FlagLast|FlagSealed) != 0 {
+	if payload[5]&^(FlagLast|FlagSealed|FlagBound) != 0 {
 		return h, nil, fmt.Errorf("%w: unknown flags 0x%02x", ErrPayload, payload[5])
 	}
 	h.Last = payload[5]&FlagLast != 0
 	h.Sealed = payload[5]&FlagSealed != 0
+	h.Bound = payload[5]&FlagBound != 0
+	if h.Bound && !h.Sealed {
+		return h, nil, fmt.Errorf("%w: a bound carrier that is not sealed", ErrPayload)
+	}
 	copy(h.Stream[:], payload[6:22])
 	h.Seq = binary.BigEndian.Uint64(payload[22:30])
 	copy(h.Identity[:], payload[30:63])
@@ -190,6 +202,87 @@ const (
 	MaxReaders   = 16
 	SealProtocol = "beefcat seal"
 )
+
+// A bound stream hides its sender and spends postage made out to its one
+// reader. The header names a stream key in place of the identity: the key
+// the sender's wallet derives under Protocol, the stream key id (16 random
+// bytes in lowercase hex) and the reader as counterparty, which locks and
+// signs every carrier. Each carrier's plaintext opens with:
+//
+//	carrier 0   33  the sender's identity key, compressed
+//	            16  the stream key id
+//	every one   16  the key id of the funding tree it spends, whose
+//	                outputs the same derivation locks (counterparty the
+//	                reader)
+//
+// then the data. The reader recomputes both keys from the identity with
+// its own wallet; no one else can, so the identity and the trees stay
+// hidden from everyone on the path.
+const (
+	KeyIDLen      = 16
+	BoundFirstLen = 33 + KeyIDLen + KeyIDLen
+	BoundLen      = KeyIDLen
+	MaxBoundData  = MaxData - BoundFirstLen
+)
+
+// BoundPrefix is a bound carrier's plaintext prefix.
+type BoundPrefix struct {
+	// Identity and Stream are set on carrier 0 only.
+	Identity [33]byte
+	Stream   [KeyIDLen]byte
+	Tree     [KeyIDLen]byte
+}
+
+// Append appends the prefix of carrier seq to dst.
+func (p BoundPrefix) Append(dst []byte, seq uint64) []byte {
+	if seq == 0 {
+		dst = append(dst, p.Identity[:]...)
+		dst = append(dst, p.Stream[:]...)
+	}
+	return append(dst, p.Tree[:]...)
+}
+
+// ParseBoundPrefix reads carrier seq's prefix and returns it with the
+// data that follows.
+func ParseBoundPrefix(seq uint64, plain []byte) (BoundPrefix, []byte, error) {
+	var p BoundPrefix
+	need := BoundLen
+	if seq == 0 {
+		need = BoundFirstLen
+	}
+	if len(plain) < need {
+		return p, nil, fmt.Errorf("%w: a bound carrier's %d bytes hold no prefix of %d", ErrPayload, len(plain), need)
+	}
+	if seq == 0 {
+		copy(p.Identity[:], plain)
+		copy(p.Stream[:], plain[33:])
+		plain = plain[33+KeyIDLen:]
+	}
+	copy(p.Tree[:], plain)
+	return p, plain[KeyIDLen:], nil
+}
+
+// KeyID is a key id's hex form, as derivations name it.
+func KeyID(id [KeyIDLen]byte) string { return hex.EncodeToString(id[:]) }
+
+// BoundParams are the carrier parameters of one bound carrier: the record
+// under the stream key id, the funding output under the tree's, both with
+// the reader as counterparty.
+func BoundParams(reader *ec.PublicKey, stream, tree [KeyIDLen]byte) carrier.Params {
+	p := Params
+	p.Derivation = pushdrop.Derivation{Protocol: Protocol, KeyID: KeyID(stream), Counterparty: reader}
+	fd := pushdrop.Derivation{Protocol: Protocol, KeyID: KeyID(tree), Counterparty: reader}
+	p.Funding = &fd
+	return p
+}
+
+// BoundFunding are the parameters a bound tree is minted and swept under.
+func BoundFunding(reader *ec.PublicKey, tree [KeyIDLen]byte) carrier.Params {
+	p := Params
+	fd := pushdrop.Derivation{Protocol: Protocol, KeyID: KeyID(tree), Counterparty: reader}
+	p.Funding = &fd
+	return p
+}
 
 // SealOneTime is the seal block's flag for a one-time wrap.
 const SealOneTime = 0x01

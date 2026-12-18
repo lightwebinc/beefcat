@@ -23,6 +23,16 @@ A carrier is locked by the key the sender's identity key derives under
 the first two rows, so a reader holding only the identity key recomputes
 the lock.
 
+A bound stream uses the same protocol with the reader as counterparty:
+
+| Item | Value |
+| --- | --- |
+| Stream key (locks and signs every carrier of a bound stream, named in the header) | key id the stream key id (16 random bytes, lowercase hex), counterparty the reader's identity key |
+| Bound funding output | key id the tree's key id (16 random bytes per tree, lowercase hex), counterparty the reader's identity key |
+
+Only the reader recomputes either key from the sender's identity (BRC-42
+between the two), so neither names the sender on the path.
+
 ## The carrier
 
 Defined by bcommon's `carrier` package and unchanged here:
@@ -43,14 +53,30 @@ Every carrier's payload opens with 95 bytes, integers big-endian:
 | --- | --- | --- |
 | 0 | 4 | magic `BCAT` |
 | 4 | 1 | version, `2` |
-| 5 | 1 | flags: bit 0 set on the last carrier of a stream; bit 1 on every carrier of a sealed stream; the others zero |
+| 5 | 1 | flags: bit 0 set on the last carrier of a stream; bit 1 on every carrier of a sealed stream; bit 2 on every carrier of a bound stream (which is sealed too); the others zero |
 | 6 | 16 | stream id, random per stream |
 | 22 | 8 | sequence, from 0 |
-| 30 | 33 | the sender's identity key, compressed |
+| 30 | 33 | the sender's identity key, compressed; in a bound stream, the stream key |
 | 63 | 32 | the challenge the listener sent, or zero for a stream made ahead of time |
 | 95 | | data, 0 to 4,194,304 bytes; sealed, see below |
 
-A reader refuses an unknown version or a set flag it does not know.
+A reader refuses an unknown version or a set flag it does not know, and a
+bound carrier that is not sealed.
+
+In a bound stream the carrier's record is locked to the stream key the
+header names, and its funding output to the bound funding key; a reader
+without the reader's key checks the signature, the order and the
+postage's proof, and cannot tell who sent it. Each carrier's plaintext
+opens with a prefix:
+
+| Carrier | Size | Field |
+| --- | --- | --- |
+| 0 | 33 | the sender's identity key, compressed |
+| 0 | 16 | the stream key id |
+| every one | 16 | the key id of the tree whose output it spends |
+
+The reader recomputes the stream key and each funding key from the
+identity and refuses a mismatch (`REFUSED-UNBOUND`).
 
 ## Sealed data
 
@@ -60,10 +86,10 @@ associated data:
 
 | Item | Value |
 | --- | --- |
-| Seal block | salt (4 bytes), commitment (32), flags (1: bit 0, a one-time wrap is present), with bit 0 the sender's one-time key (33, compressed), reader count (1, from 1 to 16), then one 80-byte wrap per reader |
+| Seal block | salt (4 bytes), commitment (32), flags (1: bit 0, the sender's one-time key follows), with bit 0 the sender's one-time key (33, compressed), reader count (1, from 1 to 16), then one 80-byte wrap per reader |
 | Stream key | a random key; salt and commitment as BRC-369 defines them (`keyed.SampleSalt`, `keyed.Commitment`) |
 | Segment key and IV | BRC-369 `SymmetricKey`, and `SegmentIV(salt, seq)` with the carrier's sequence |
-| Wrap | the stream key encrypted by the sender's wallet (BRC-2) to the reader: BRC-43 protocol `beefcat seal`, security level 2, key id the stream id in lowercase hex, counterparty the reader's identity key |
+| Wrap | the stream key encrypted by the sender's wallet (BRC-2) to the reader: BRC-43 protocol `beefcat seal`, security level 2, key id the stream id in lowercase hex, counterparty the reader's identity key. In a bound stream the sender in BRC-2 is the one-time key, not the identity, so the reader opens it before it knows who sent it |
 | Ciphertext | 16 to 4,194,320 bytes per carrier |
 
 A one-time wrap is the stream key encrypted (BRC-2's symmetric form:

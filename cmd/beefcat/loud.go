@@ -43,6 +43,8 @@ func headline(c verify.Code) string {
 		return "UNTRUSTED SENDER"
 	case recv.RefusedSealed:
 		return "SEALED, AND NOT TO YOU"
+	case recv.RefusedUnbound:
+		return "NOT BOUND TO YOU: ITS SENDER OR POSTAGE IS NOT MADE OUT TO YOU"
 	}
 	return "CORRUPT OR ALTERED: NOT A VALID CARRIER"
 }
