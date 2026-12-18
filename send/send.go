@@ -150,6 +150,8 @@ func (s *Sender) Stream(ctx context.Context, r io.Reader, w io.Writer) (Stats, e
 			return st, err
 		}
 		st.OneTime = s.Live != nil
+		// The stream key is forgotten when the stream ends.
+		defer sk.Forget()
 	}
 	if err := wire.WritePreamble(w); err != nil {
 		return st, err

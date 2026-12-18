@@ -30,7 +30,7 @@ func BenchmarkSealOpen(b *testing.B) {
 		for range b.N {
 			ot, _ := ec.NewPrivateKey()
 			k, _ := New(ctx, s, "b", [16]byte{}, s.id, [][33]byte{r.id}, &Live{Listener: r.id, OneTime: ot.PubKey()}, false)
-			if _, err := OpenOneTime(ot, s.id, [16]byte{}, k.Block); err != nil {
+			if _, err := OpenOneTime(ot, s.id, [16]byte{}, [32]byte{}, k.Block); err != nil {
 				b.Fatal(err)
 			}
 		}

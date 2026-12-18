@@ -131,6 +131,7 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	once := fs.Bool("once", false, "receive: take one connection and exit with its verdict, whatever it is")
 	recorded := fs.Bool("recorded", false, "receive: also take a stream made ahead of time (beefcat -o), which answers no challenge")
 	sealedOnly := fs.Bool("sealed", false, "receive: take only sealed streams, and tell senders so")
+	fsOnly := fs.Bool("fs-only", false, "receive: take only forward secret streams, sealed with a one-time wrap for this connection; implies -sealed")
 	var to, listener keyList
 	fs.Var(&listener, "listener", "send: the far end's identity key (66 hex characters); refuse a far end whose greeting this key did not sign, so a relay cannot pass its challenge through. One -to key is taken as the listener unless -any-listener")
 	anyListener := fs.Bool("any-listener", false, "send: with one -to key, take a far end that is not that reader: one with no identity (an unsigned greeting) or another key; the stream is then not forward secret")
@@ -153,10 +154,13 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 		if len(to) > 0 || len(listener) > 0 {
 			return 0, usage("-to and -listener are for sending")
 		}
-		return g.listen(ctx, *listen, rf, *wait, listenOpts{once: *once, recorded: *recorded, sealedOnly: *sealedOnly})
+		if *fsOnly && (*recorded || rf.sealedOK) {
+			return 0, usage("-fs-only takes no -recorded or -sealed-ok: a recorded stream has no one-time wrap, and -sealed-ok opens nothing")
+		}
+		return g.listen(ctx, *listen, rf, *wait, listenOpts{once: *once, recorded: *recorded, sealedOnly: *sealedOnly || *fsOnly, fsOnly: *fsOnly})
 	}
-	if *once || *recorded || *sealedOnly {
-		return 0, usage("-once, -recorded and -sealed are for listening (-l)")
+	if *once || *recorded || *sealedOnly || *fsOnly {
+		return 0, usage("-once, -recorded, -sealed and -fs-only are for listening (-l)")
 	}
 	if len(to) > wire.MaxReaders {
 		return 0, usage("-to: %d readers, at most %d", len(to), wire.MaxReaders)
@@ -226,7 +230,7 @@ func greetedBy(greet wire.Greeting, listener *[33]byte, to keyList) (*seal.Live,
 	if err != nil {
 		return nil, fmt.Errorf("%w: one-time key: %v", errRelay, err)
 	}
-	return &seal.Live{Listener: greet.Identity, OneTime: ot}, nil
+	return &seal.Live{Listener: greet.Identity, OneTime: ot, Challenge: greet.Challenge}, nil
 }
 
 // sendTo sends standard input to addr, or to the file out. With maxAge it
@@ -324,7 +328,7 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 	}
 	if h.st.NextTreeFor(reader, minHeight) == nil {
 		if bound {
-			return 0, fmt.Errorf("the home has no postage made out to %s: run `beefcat fund -to %s`", reader, reader)
+			return 0, fmt.Errorf("the home has no postage made out to %s: run `beefcat fund -to %s -wallet URL`", reader, reader)
 		}
 		return 0, send.ErrNoPostage
 	}
@@ -457,7 +461,7 @@ func (f flushWriter) Write(p []byte) (int, error) {
 
 // listenOpts are a listener's own flags.
 type listenOpts struct {
-	once, recorded, sealedOnly bool
+	once, recorded, sealedOnly, fsOnly bool
 }
 
 // listen takes connections until one stream verifies, and answers each
@@ -477,7 +481,7 @@ func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle tim
 		return 0, err
 	}
 	defer rd.close()
-	rd.opts.Live, rd.opts.Recorded, rd.opts.SealedOnly = true, lo.recorded, lo.sealedOnly
+	rd.opts.Live, rd.opts.Recorded, rd.opts.SealedOnly, rd.opts.ForwardSecretOnly = true, lo.recorded, lo.sealedOnly, lo.fsOnly
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", addr)
 	if err != nil {

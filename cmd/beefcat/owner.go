@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -279,11 +277,9 @@ type engine struct {
 	payer *producer.Payer
 	trees *producer.Trees
 	// bindTo, when set, makes every tree minted out to this reader
-	// (fund -to). kids remembers each such tree's key id by its funding
-	// key, so Prepare can record it whatever order trees are signed in.
-	bindTo *ec.PublicKey
-	kidMu  sync.Mutex
-	kids   map[string][wire.KeyIDLen]byte
+	// (fund -to), paid for by the wallet at walletURL: see walletTree.
+	bindTo    *ec.PublicKey
+	walletURL string
 }
 
 // treeParams are the carrier parameters a recorded tree is locked and
@@ -366,39 +362,12 @@ func (g *global) engine(ctx context.Context, h *opened, wait time.Duration) (*en
 	e.trees = &producer.Trees{
 		Payer: e.payer, State: treeState{e}, Identity: sg.IdentityHex(), Sats: treeSats, Funder: "pool",
 		Lock: func(ctx context.Context) (*script.Script, error) {
-			if e.bindTo == nil {
-				return carrier.FundingLock(ctx, sg, sg.Originator, wire.Params)
-			}
-			// Each tree made out to a reader has a key id of its own, so
-			// no two of them share a key an observer could link.
-			var kid [wire.KeyIDLen]byte
-			if _, err := rand.Read(kid[:]); err != nil {
-				return nil, err
-			}
-			lock, err := carrier.FundingLock(ctx, sg, sg.Originator, wire.BoundFunding(e.bindTo, kid))
-			if err != nil {
-				return nil, err
-			}
-			key, _ := carrier.DecodeFunding(lock, wire.FundingTag)
-			e.kidMu.Lock()
-			if e.kids == nil {
-				e.kids = map[string][wire.KeyIDLen]byte{}
-			}
-			e.kids[hex.EncodeToString(key.Compressed())] = kid
-			e.kidMu.Unlock()
-			return lock, nil
+			return carrier.FundingLock(ctx, sg, sg.Originator, wire.Params)
 		},
 		Change: sg.FundScript,
 		// A funding tree is published nowhere: every carrier carries its own.
 		Facade: unicast.Kept(), Topic: "tm_beefcat_kept",
 		Prepare: func(tree funding.Tree, coin bwallet.Output) error {
-			if e.bindTo != nil {
-				b, err := e.binding(tree)
-				if err != nil {
-					return err
-				}
-				h.st.Bind(tree.Txid, b)
-			}
 			h.st.Pending = append(h.st.Pending, home.Pending{Tree: tree, Coin: coin})
 			if err := h.st.Save(); err != nil {
 				h.st.DropPending(tree.Txid)
@@ -408,26 +377,6 @@ func (g *global) engine(ctx context.Context, h *opened, wait time.Duration) (*en
 		},
 	}
 	return e, nil
-}
-
-// binding is the record of a tree minted out to e.bindTo: its key id, found
-// by the key its first output is locked to.
-func (e *engine) binding(tree funding.Tree) (home.Binding, error) {
-	tx, err := funding.Rebuild(tree.RawHex, "", "")
-	if err != nil || len(tx.Outputs) == 0 {
-		return home.Binding{}, fmt.Errorf("funding tree %s: %v", tree.Txid, err)
-	}
-	key, ok := carrier.DecodeFunding(tx.Outputs[0].LockingScript, wire.FundingTag)
-	if !ok {
-		return home.Binding{}, fmt.Errorf("funding tree %s: output 0 is not a funding output", tree.Txid)
-	}
-	e.kidMu.Lock()
-	kid, ok := e.kids[hex.EncodeToString(key.Compressed())]
-	e.kidMu.Unlock()
-	if !ok {
-		return home.Binding{}, fmt.Errorf("funding tree %s: its key id was not made by this run", tree.Txid)
-	}
-	return home.Binding{Reader: hex.EncodeToString(e.bindTo.Compressed()), KeyID: wire.KeyID(kid)}, nil
 }
 
 // recover settles every tree a run signed and did not record as mined.
@@ -572,6 +521,7 @@ func strandedCoins(ctx context.Context, sp interface {
 }
 
 const fundHelp = `usage: beefcat fund [-n N] [-txid TXID | -beef FILE|- | -wallet URL -sats S]
+       beefcat fund [-n N] -to KEY -wallet URL   (postage made out to one reader)
        beefcat fund [-n N] -coinbase        (regtest only)
 
 Make sure the home has postage for N carriers (default 64, 256 MiB of
@@ -595,6 +545,12 @@ or have your BRC-100 wallet pay it, with no address to copy:
                the wallet at URL (BSV Desktop: json+http://127.0.0.1:3321)
                pays S satoshis to the fund address (it asks you to approve),
                keeps its own change, and the payment is imported once mined
+
+-to KEY -wallet URL makes the postage out to one reader, for -bound
+streams to it. The wallet pays for each such tree and keeps its change,
+never the pool: pool coin is locked to the home's fund key, which plain
+streams show beside your identity. Each tree carries a reserve output
+that pays for its sweep.
 
 A tree of N outputs costs N satoshis and the miner fee on about
 190 + 58*N bytes: 64 outputs, about 460 satoshis.
@@ -632,7 +588,9 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 		return usage("-n must not be negative")
 	case (*txid != "" && *beef != "") || (*coinbase && (*txid != "" || *beef != "")) || (*walletURL != "" && (*txid != "" || *beef != "" || *coinbase)):
 		return usage("-txid, -beef, -wallet and -coinbase are exclusive")
-	case (*walletURL != "") != (*walletSats != 0):
+	case len(to) == 1 && (*walletURL == "" || *walletSats != 0 || *txid != "" || *beef != "" || *coinbase):
+		return usage("-to: postage made out to a reader is paid by your BRC-100 wallet, never the pool, whose coin would name you: give -wallet URL, and no -sats, -txid, -beef or -coinbase")
+	case len(to) == 0 && (*walletURL != "") != (*walletSats != 0):
 		return usage("-wallet and -sats go together: the wallet pays -sats into the pool")
 	case *coinbase && g.cfg.Network != "regtest":
 		return usage("-coinbase mines coinbase (coinbase: only on a regtest chain you run, for development and tests); on network %s, import a payment with -txid or -beef", g.cfg.Network)
@@ -658,9 +616,12 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 			return usage("-to %x: %v", to[0], err)
 		}
 		reader = hex.EncodeToString(to[0][:])
+		e.walletURL = *walletURL
+		e.trees.Fund, e.trees.Funder = e.walletTree, "wallet"
 	}
 	sg := h.e.Signer()
 	switch {
+	case reader != "":
 	case *walletURL != "":
 		if err := g.fundFromWallet(ctx, e, h, *walletURL, *walletSats); err != nil {
 			return err
@@ -952,6 +913,14 @@ func cmdSweep(ctx context.Context, g *global, args []string) error {
 		vouts := make([]uint32, t.Count)
 		for i := range vouts {
 			vouts[i] = uint32(i) //nolint:gosec // at most 1023
+		}
+		if _, bound := st.Bound[id]; bound {
+			used := t.Next
+			if tx, err = e.sweepBound(ctx, id, tree, t, vouts); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(g.stdout, "swept tree %s in %s, mined at height %d: %d output(s), %d of them carrying data already sent\n", id, tx.TxID(), st.Sweeps[len(st.Sweeps)-1].Height, t.Count, used)
+			continue
 		}
 		fee, err := e.payer.TakeAtLeast(ctx, fees.Floor+uint64(len(vouts))*15)
 		if err != nil {

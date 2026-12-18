@@ -82,6 +82,10 @@ const (
 	// made out to this reader by the sender inside it; or a stream that
 	// is not bound where the reader takes only bound ones.
 	RefusedUnbound verify.Code = "REFUSED-UNBOUND"
+	// RefusedNotForwardSecret is a stream with no one-time wrap for this
+	// listener's connection, where the listener takes only forward secret
+	// streams (Options.ForwardSecretOnly).
+	RefusedNotForwardSecret verify.Code = "REFUSED-NOT-FS"
 )
 
 // Binder recomputes, with the reader's own wallet, the key a sender's
@@ -98,7 +102,7 @@ type Opener func(ctx context.Context, sender [33]byte, stream [16]byte, b wire.S
 // into *key. A wrap for another listener does not open, and the wallet
 // opener is asked next.
 func openOneTime(ot *ec.PrivateKey, h wire.Header, b wire.SealBlock, key **seal.Key) bool {
-	k, err := seal.OpenOneTime(ot, h.Identity, h.Stream, b)
+	k, err := seal.OpenOneTime(ot, h.Identity, h.Stream, h.Challenge, b)
 	if err != nil {
 		return false
 	}
@@ -176,6 +180,9 @@ type Options struct {
 	OneTime *ec.PrivateKey
 	// SealedOnly refuses a stream that is not sealed.
 	SealedOnly bool
+	// ForwardSecretOnly refuses a stream that OneTime does not open: one
+	// with no one-time wrap for this connection, sealed or not.
+	ForwardSecretOnly bool
 	// Workers is how many carriers are checked at once; zero is one per
 	// core, at most 16. Each holds one carrier, so it also bounds memory.
 	// With Seen set, as many verified carriers again may be held while
@@ -466,6 +473,9 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 			if o.SealedOnly && !h.Sealed {
 				return refuse(RefusedSealed, "this stream is not sealed, and you take only sealed streams")
 			}
+			if o.ForwardSecretOnly && !h.Sealed {
+				return refuse(RefusedNotForwardSecret, "this stream is not sealed, and you take only forward secret streams (-fs-only)")
+			}
 		}
 		if c.funding != nil {
 			return failed(c.funding)
@@ -553,6 +563,10 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 				}
 				s.Readers, ct = len(b.Wraps), rest
 				switch {
+				case o.ForwardSecretOnly && (o.OneTime == nil || !b.HasOneTime || !openOneTime(o.OneTime, h, b, &key)):
+					return refuse(RefusedNotForwardSecret, "this stream has no one-time wrap for this connection, and you take only forward secret streams (-fs-only): its sender sealed it to your identity key, which would open a recording of it later")
+				case o.ForwardSecretOnly:
+					s.Opened, s.OneTime = true, true
 				case o.SealedOK:
 				case o.OneTime != nil && b.HasOneTime && openOneTime(o.OneTime, h, b, &key):
 					s.Opened, s.OneTime = true, true

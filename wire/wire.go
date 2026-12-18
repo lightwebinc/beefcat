@@ -382,7 +382,8 @@ const (
 	GreetingVersion = 2
 	GreetingLen     = 46
 	// GreetingSignedLen is the signed greeting's length before its
-	// signature.
+	// signature: the 112 bytes the signature covers (0 to 111) and the
+	// signature's length byte, which it does not cover.
 	GreetingSignedLen = 113
 	GreetSealedOnly   = 0x01
 	GreetSigned       = 0x02

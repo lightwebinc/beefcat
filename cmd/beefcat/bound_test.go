@@ -19,7 +19,8 @@ import (
 
 func (r *rig) fundTo(h, reader string, n int) {
 	r.t.Helper()
-	code, o, e := cat(r.t, nil, "fund", "-home", h, "-n", strconv.Itoa(n), "-to", reader)
+	r.wallet()
+	code, o, e := cat(r.t, nil, "fund", "-home", h, "-n", strconv.Itoa(n), "-to", reader, "-wallet", "json+http://127.0.0.1:3321")
 	if code != 0 || !strings.Contains(string(o), "made out to "+reader) {
 		r.t.Fatalf("fund -to: %d\n%s\n%s", code, o, e)
 	}
@@ -153,4 +154,74 @@ func TestBoundLive(t *testing.T) {
 	}
 	stop()
 	_, _, _ = done()
+}
+
+// Nothing of a bound stream, its tree or its sweep is the home's fund key
+// or its fund script, which plain streams show beside the sender's
+// identity: the wallet pays the tree and keeps the change, and the tree's
+// reserve pays the sweep. Without a wallet, -to is refused.
+func TestBoundNamesNoFundKey(t *testing.T) {
+	r := newRig(t, 2)
+	_, gk := r.readerHome()
+	if code, _, e := cat(t, nil, "fund", "-home", r.home, "-n", "2", "-to", gk); code != exitUsage || !strings.Contains(e, "never the pool") {
+		t.Fatalf("fund -to with no wallet: %d\n%s", code, e)
+	}
+	g := &global{home: r.home, cfg: home.Config{Network: "regtest"}}
+	h, err := g.openHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg := h.e.Signer()
+	fk, err := sg.FundKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err := sg.FundScript()
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolBefore := h.e.Pool.Balance()
+	h.close()
+	marks := map[string][]byte{"fund key": fk.Compressed(), "fund key hash": fk.Hash(), "fund script": fs.Bytes()}
+	r.fundTo(r.home, gk, 3)
+	s := r.stream(random(2000), "-to", gk, "-bound", "-chunk", "1K")
+	h, err = g.openHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree string
+	for id := range h.st.Bound {
+		tree = id
+	}
+	h.close()
+	// Only the bound tree: a plain tree's sweep is paid from the pool.
+	if code, o, e := cat(t, nil, "sweep", "-home", r.home, "-tree", tree, "-yes"); code != 0 || !strings.Contains(string(o), "swept tree") {
+		t.Fatalf("sweep: %d\n%s\n%s", code, o, e)
+	}
+	if h, err = g.openHome(); err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+	if got := h.e.Pool.Balance(); got != poolBefore {
+		t.Fatalf("the pool went from %d to %d sat: it paid for bound postage", poolBefore, got)
+	}
+	blobs := map[string][]byte{"stream": s}
+	for _, tr := range h.st.Trees {
+		if _, ok := h.st.Bound[tr.Txid]; ok {
+			blobs["tree "+tr.Txid], _ = hex.DecodeString(tr.RawHex)
+		}
+	}
+	for _, sw := range h.st.Sweeps {
+		blobs["sweep "+sw.Txid], _ = hex.DecodeString(sw.RawHex)
+	}
+	if len(blobs) != 3 {
+		t.Fatalf("want a stream, one bound tree and its sweep, have %d", len(blobs))
+	}
+	for bn, b := range blobs {
+		for mn, m := range marks {
+			if bytes.Contains(b, m) {
+				t.Errorf("the %s is in the %s", mn, bn)
+			}
+		}
+	}
 }

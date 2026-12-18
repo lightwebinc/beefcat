@@ -19,7 +19,7 @@ func TestOneTimeWrap(t *testing.T) {
 	sender, listener, other, copier := person(t), person(t), person(t), person(t)
 	ot, _ := ec.NewPrivateKey()
 	stream := [16]byte{9}
-	live := &Live{Listener: listener.id, OneTime: ot.PubKey()}
+	live := &Live{Listener: listener.id, OneTime: ot.PubKey(), Challenge: [32]byte{7}}
 	k, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{listener.id, other.id}, live, false)
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestOneTimeWrap(t *testing.T) {
 	if err != nil || !b.HasOneTime || b.OneTime != k.Block.OneTime {
 		t.Fatalf("%+v %v", b, err)
 	}
-	got, err := OpenOneTime(ot, sender.id, stream, b)
+	got, err := OpenOneTime(ot, sender.id, stream, live.Challenge, b)
 	if err != nil || !got.OneTime {
 		t.Fatal(err)
 	}
@@ -50,20 +50,21 @@ func TestOneTimeWrap(t *testing.T) {
 	}
 	ot2, _ := ec.NewPrivateKey()
 	for name, try := range map[string]func() error{
-		"another connection's key": func() error { _, err := OpenOneTime(ot2, sender.id, stream, b); return err },
-		"re-signed by a copier":    func() error { _, err := OpenOneTime(ot, copier.id, stream, b); return err },
-		"another stream id":        func() error { _, err := OpenOneTime(ot, sender.id, [16]byte{8}, b); return err },
-		"no one-time key":          func() error { _, err := OpenOneTime(nil, sender.id, stream, b); return err },
+		"another connection's key":     func() error { _, err := OpenOneTime(ot2, sender.id, stream, live.Challenge, b); return err },
+		"re-signed by a copier":        func() error { _, err := OpenOneTime(ot, copier.id, stream, live.Challenge, b); return err },
+		"another stream id":            func() error { _, err := OpenOneTime(ot, sender.id, [16]byte{8}, live.Challenge, b); return err },
+		"another greeting's challenge": func() error { _, err := OpenOneTime(ot, sender.id, stream, [32]byte{8}, b); return err },
+		"no one-time key":              func() error { _, err := OpenOneTime(nil, sender.id, stream, live.Challenge, b); return err },
 		"block without one-time": func() error {
 			c := b
 			c.HasOneTime = false
-			_, err := OpenOneTime(ot, sender.id, stream, c)
+			_, err := OpenOneTime(ot, sender.id, stream, live.Challenge, c)
 			return err
 		},
 		"sender one-time key changed": func() error {
 			c := b
 			c.OneTime[5] ^= 1
-			_, err := OpenOneTime(ot, sender.id, stream, c)
+			_, err := OpenOneTime(ot, sender.id, stream, live.Challenge, c)
 			return err
 		},
 	} {

@@ -35,7 +35,7 @@ are always printed.
 | `-chunk SIZE` | `4M` | data per carrier, at most 4M; bytes, or with `K` or `M` |
 | `-lines` | off | one carrier per line of input, sent as each line arrives |
 | `-to KEY` | none | seal the data to a reader's identity key; repeat, or separate several with commas, up to 16 |
-| `-bound` | off | send a bound stream to the one `-to` reader: sealed, the sender hidden on the path, on postage made out to that reader (`fund -to`) |
+| `-bound` | off | send a bound stream to the one `-to` reader: sealed, the sender hidden on the path, on postage made out to that reader (`fund -to KEY -wallet URL`) |
 | `-listener KEY` | the one `-to` key | the far end's identity key: refuse a far end whose greeting this key did not sign |
 | `-any-listener` | off | with one `-to` key, take a far end that is not that reader (no identity, or another key); the stream is then not forward secret |
 | `-w DURATION` | `2m` | how long to wait for the far end to take a write, and for its verdict |
@@ -126,6 +126,7 @@ been spent.
 | `-once` | off | with `-l`, take one connection and exit with its verdict, whatever it is |
 | `-recorded` | off | with `-l`, also take a stream made ahead of time (`-o`), which answers no challenge |
 | `-sealed` | off | with `-l`, take only sealed streams, and say so in the greeting |
+| `-fs-only` | off | with `-l`, take only forward secret streams: sealed, with a one-time wrap for this connection (`REFUSED-NOT-FS` otherwise). It refuses the downgrade a relay can make when a sender with two or more `-to` readers names no `-listener`. Implies `-sealed`; not with `-recorded` or `-sealed-ok` |
 | `-sealed-ok` | off | take a sealed stream without opening it: check everything and write none of its data; a plain stream is written as usual |
 | `-wallet URL` | the home's key | the BRC-100 wallet that opens sealed streams; without one, the home's identity |
 | `-bound` | off | take only bound streams: sealed to you, the sender hidden inside, on postage made out to you |
@@ -264,13 +265,19 @@ fund address from your own wallet, then import that payment:
 
 `fund -n 0 -txid TXID` imports a payment and mints nothing.
 
-`fund -to KEY -n N` makes postage out to one reader: each tree's outputs
-are locked to a key only that reader can tie to you (a random key id per
-tree), and counts only toward `-bound` streams to it. Sending to a
-thousand readers this way costs a thousand trees, and a first contact
-waits a block for its tree. `status` shows which reader each tree is made
-out to; `sweep` recovers bound trees as it does plain ones. The coins
-that paid for a tree can still be followed on the chain.
+`fund -to KEY -wallet URL -n N` makes postage out to one reader: each
+tree's outputs are locked to a key only that reader can tie to you, one
+random key id per tree, and count only toward `-bound` streams to it. Your
+BRC-100 wallet pays for every such tree and keeps its own change: the
+pool's coin is locked to the home's fund key, which plain streams show
+beside your identity, so a tree paid from it would name you. The tree
+carries one output more than it has carriers, the sweep reserve, which
+pays for its sweep later, so `sweep` needs no pool coin for it either.
+Sending to a thousand readers this way costs a thousand trees, and a first
+contact waits a block for its tree. `status` shows which reader each tree
+is made out to. The wallet's coins that paid for a tree can still be
+followed on the chain, and the streams that draw on one tree can be tied
+to each other by it, though not to you.
 
 With `-max-age N` only postage mined within N blocks of the tip counts
 toward `-n`, and what is missing is minted fresh. Older postage stays in

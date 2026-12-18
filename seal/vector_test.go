@@ -24,6 +24,7 @@ type oneTimeVector struct {
 	SenderOneTimePriv   string `json:"senderOneTimePriv"`
 	Sender              string `json:"sender"`
 	Stream              string `json:"stream"`
+	Challenge           string `json:"challenge"`
 	ContentKey          string `json:"contentKey"`
 	IV                  string `json:"iv"`
 	SenderOneTimePub    string `json:"senderOneTimePub"`
@@ -57,6 +58,8 @@ func TestOneTimeVector(t *testing.T) {
 	var iv [32]byte
 	copy(sender[:], unhex(t, v.Sender))
 	copy(stream[:], unhex(t, v.Stream))
+	var challenge [32]byte
+	copy(challenge[:], unhex(t, v.Challenge))
 	copy(k[:], unhex(t, v.ContentKey))
 	copy(iv[:], unhex(t, v.IV))
 
@@ -72,6 +75,7 @@ func TestOneTimeVector(t *testing.T) {
 	h.Write(lp.PubKey().Compressed())
 	h.Write(sender[:])
 	h.Write(stream[:])
+	h.Write(challenge[:])
 	wk := h.Sum(nil)
 	blk, _ := aes.NewCipher(wk)
 	g, _ := cipher.NewGCMWithNonceSize(blk, 32)
@@ -90,12 +94,12 @@ func TestOneTimeVector(t *testing.T) {
 	}
 
 	// Package seal writes the same, and opens it with the listener's key.
-	wrap, ot, err := oneTimeWrapWith(k, sender, stream, lp.PubKey(), sp, iv)
+	wrap, ot, err := oneTimeWrapWith(k, sender, stream, challenge, lp.PubKey(), sp, iv)
 	if err != nil || hex.EncodeToString(wrap) != v.Wrap || hex.EncodeToString(ot[:]) != v.SenderOneTimePub {
 		t.Fatalf("seal writes %x %v", wrap, err)
 	}
 	b := wire.SealBlock{HasOneTime: true, OneTime: ot, Wraps: [][]byte{wrap}, Commitment: keyed.Commitment(k)}
-	if _, err := OpenOneTime(lp, sender, stream, b); err != nil {
+	if _, err := OpenOneTime(lp, sender, stream, challenge, b); err != nil {
 		t.Fatal(err)
 	}
 }
