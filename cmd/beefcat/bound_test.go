@@ -225,3 +225,43 @@ func TestBoundNamesNoFundKey(t *testing.T) {
 		}
 	}
 }
+
+// A fund -to that stops after the wallet broadcast its tree and before the
+// block adopts the tree on the next run, by its txid, and the wallet pays
+// nothing twice.
+func TestBoundTreeAdoptedAfterCrash(t *testing.T) {
+	r := newRig(t, 2)
+	_, gk := r.readerHome()
+	w := r.wallet()
+	r.chain.SetHold(true)
+	code, _, e := cat(t, nil, "fund", "-home", r.home, "-n", "3", "-to", gk, "-wallet", "json+http://127.0.0.1:3321", "-wait", "1s")
+	if code == 0 || !strings.Contains(e, "run `beefcat fund` again once it is mined") {
+		t.Fatalf("fund -to under a held chain: %d\n%s", code, e)
+	}
+	paid := w.coin.TxID().String()
+	st, err := os.ReadFile(filepath.Join(r.home, "state.json"))
+	if err != nil || !bytes.Contains(st, []byte(`"rawHex"`)) || !bytes.Contains(st, []byte(paid)) {
+		t.Fatalf("the broadcast tree was not kept: %v", err)
+	}
+	r.chain.SetHold(false)
+	r.chain.Mine()
+	for _, args := range [][]string{{"-n", "0"}, {"-n", "3", "-to", gk, "-wallet", "json+http://127.0.0.1:3321"}} {
+		code, o, e := cat(t, nil, append([]string{"fund", "-home", r.home}, args...)...)
+		if code != 0 {
+			t.Fatalf("fund %v: %d\n%s\n%s", args, code, o, e)
+		}
+		if args[1] == "0" && !strings.Contains(e, "adopted funding tree "+paid) {
+			t.Fatalf("not adopted:\n%s", e)
+		}
+	}
+	if got := w.coin.TxID().String(); got != paid {
+		t.Fatalf("the wallet paid again (%s): the tree was not adopted", got)
+	}
+	if _, o, _ := cat(t, nil, "status", "-home", r.home); !strings.Contains(string(o), "made out to "+gk) {
+		t.Fatalf("status:\n%s", o)
+	}
+	s := r.stream(random(1500), "-to", gk, "-bound", "-chunk", "1K")
+	if len(s) == 0 {
+		t.Fatal("no stream")
+	}
+}

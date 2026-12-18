@@ -95,7 +95,7 @@ func (e *engine) walletTree(ctx context.Context, count int) (*transaction.Transa
 	// Recorded before the wait: a run that stops here still knows the
 	// tree's reader and key id when it is adopted later.
 	txid := tx.TxID().String()
-	e.h.st.Bind(txid, home.Binding{Reader: hex.EncodeToString(e.bindTo.Compressed()), KeyID: wire.KeyID(kid)})
+	e.h.st.Bind(txid, home.Binding{Reader: hex.EncodeToString(e.bindTo.Compressed()), KeyID: wire.KeyID(kid), RawHex: tx.Hex()})
 	if err := e.h.st.Save(); err != nil {
 		return nil, nil, 0, err
 	}
@@ -178,4 +178,49 @@ func (e *engine) sweepBound(ctx context.Context, id string, tree *transaction.Tr
 	}
 	st.Sweeps[len(st.Sweeps)-1].Height = height
 	return tx, st.Save()
+}
+
+// adoptBound adopts every tree a wallet broadcast for a reader in an
+// earlier run that stopped before its block: the binding kept the tree,
+// so it is found by its txid, waited for, and recorded as fund records a
+// tree it saw mined. One still not mined is said and left for a later run.
+func (e *engine) adoptBound(ctx context.Context) error {
+	st := e.h.st
+	for txid, b := range st.Bound {
+		if b.RawHex == "" || st.Tree(txid) != nil {
+			continue
+		}
+		tx, err := transaction.NewTransactionFromHex(b.RawHex)
+		if err != nil || tx.TxID().String() != txid || len(tx.Outputs) < 2 {
+			return fmt.Errorf("funding tree %s: the home's record of it is not that tree", txid)
+		}
+		count := len(tx.Outputs) - 1
+		for count > 0 && !tx.Outputs[count].LockingScript.Equals(tx.Outputs[0].LockingScript) {
+			count-- // the wallet's change follows the reserve
+		}
+		if count == 0 {
+			return fmt.Errorf("funding tree %s: no sweep reserve under its key", txid)
+		}
+		e.g.say("funding tree %s, made out to %s, was broadcast by an earlier run; waiting for its block", txid, b.Reader)
+		mp, height, err := e.payer.Await(ctx, "funding tree", tx)
+		if err != nil {
+			e.g.say("funding tree %s is not mined yet (%v); run `beefcat fund` again later", txid, err)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		beef, err := funding.KeepBEEF(tx, mp)
+		if err != nil {
+			return fmt.Errorf("funding tree %s: %w", txid, err)
+		}
+		rec := funding.Tree{IdentityKeyHex: e.h.e.Signer().IdentityHex(), Txid: txid, RawHex: b.RawHex,
+			BumpHex: funding.BumpHex(mp), Height: height, BeefHex: beef, Sats: treeSats,
+			Count: uint32(count), Funder: "wallet"} //nolint:gosec // at most 1023
+		if err := (treeState{e}).Adopt(rec); err != nil {
+			return err
+		}
+		e.g.say("adopted funding tree %s: %d output(s) made out to %s, mined at height %d", txid, count, b.Reader, height)
+	}
+	return nil
 }

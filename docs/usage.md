@@ -275,7 +275,10 @@ carries one output more than it has carriers, the sweep reserve, which
 pays for its sweep later, so `sweep` needs no pool coin for it either.
 Sending to a thousand readers this way costs a thousand trees, and a first
 contact waits a block for its tree. `status` shows which reader each tree
-is made out to. The wallet's coins that paid for a tree can still be
+is made out to. A run that stops after the wallet broadcast a tree and
+before its block leaves the tree in the home's record: the next `fund`
+adopts it by its txid once it is mined, and the wallet pays nothing twice.
+The wallet's coins that paid for a tree can still be
 followed on the chain, and the streams that draw on one tree can be tied
 to each other by it, though not to you.
 

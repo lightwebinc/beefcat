@@ -319,6 +319,10 @@ func (t treeState) Adopt(tree funding.Tree) error {
 		st.Trees = append(st.Trees, tree)
 	}
 	st.DropPending(tree.Txid)
+	if b, ok := st.Bound[tree.Txid]; ok && b.RawHex != "" {
+		b.RawHex = ""
+		st.Bound[tree.Txid] = b
+	}
 	return st.Save()
 }
 
@@ -382,6 +386,9 @@ func (g *global) engine(ctx context.Context, h *opened, wait time.Duration) (*en
 // recover settles every tree a run signed and did not record as mined.
 func (e *engine) recover(ctx context.Context) error {
 	st := e.h.st
+	if err := e.adoptBound(ctx); err != nil {
+		return err
+	}
 	for _, p := range append([]home.Pending(nil), st.Pending...) {
 		id := p.Tree.Txid
 		if t := st.Tree(id); t != nil {

@@ -119,9 +119,9 @@ func (w *treeWallet) CreateAction(_ context.Context, args wallet.CreateActionArg
 	if err != nil {
 		return nil, err
 	}
-	w.r.chain.Mine()
-	if w.coin, err = w.mined(tx.TxID().String()); err != nil {
-		return nil, err
+	w.coin = tx // unmined while the chain holds it
+	if mined, err := w.mined(tx.TxID().String()); err == nil {
+		w.coin = mined
 	}
 	w.vout = uint32(len(tx.Outputs) - 1) //nolint:gosec // a test
 	return &wallet.CreateActionResult{Txid: *tx.TxID(), Tx: beef}, nil

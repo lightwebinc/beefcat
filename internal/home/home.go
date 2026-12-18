@@ -90,6 +90,10 @@ type Binding struct {
 	Reader string `json:"reader"`
 	// KeyID is the tree's key id, hex (wire.KeyIDLen bytes).
 	KeyID string `json:"keyId"`
+	// RawHex is the tree as the wallet broadcast it, kept until the tree
+	// is adopted: a run that stopped before its block adopts it by its
+	// txid on the next run.
+	RawHex string `json:"rawHex,omitempty"`
 }
 
 // Bind records tree txid as made out to reader under key id kid.
