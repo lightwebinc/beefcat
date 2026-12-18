@@ -6,8 +6,8 @@ would strand coin or make old streams unreadable. They are defined in
 package [`wire`](../wire/wire.go). Anything not listed here is policy and
 may change.
 
-Format 2, described here, is not yet frozen: it freezes with the release
-that binds postage to a reader. Format 1 streams (0.5 and earlier) are
+Format 2, described here, is frozen as of v0.7.0, the release that binds
+postage to a reader. Format 1 streams (0.5 and earlier) are
 not read by this version.
 
 ## Key derivation
