@@ -167,7 +167,7 @@ What they do not do:
 | Limit | Why |
 | --- | --- |
 | Age is the postage's, not the data's | A sender can sign on postage at any time, before it is mined or long after, and inside the limit an old stream is as young as a new one. Only the record refuses it |
-| The challenge is not authenticated | A relay the sender connects to in place of the listener can pass the listener's challenge through and forward the carriers: the stream is live, but the sender may not have meant this listener. Seal to the listener (`-to`) when that matters |
+| A listener not named is not checked | A sender that names its listener (`-listener KEY`, or a single `-to` key) refuses a greeting that key did not sign, so a relay cannot stand in. With no listener named, a relay the sender connects to can pass the listener's challenge through and forward the carriers: the stream is live, but the sender may not have meant this listener. Name the listener when that matters |
 | The record is this receiver's | A recording one receiver took still verifies at another whose record is empty. Only a live stream's challenge, or a seal, names who it is for |
 | The tip comes from your header sources | With one source, a source that understates its tip makes old postage look young. With several, tips that put it on both sides of the limit are no verdict: see below |
 
