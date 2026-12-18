@@ -29,5 +29,4 @@ func benchModes(r *rig, rk string, carriers int) []benchMode {
 	return []benchMode{{"sealed", sealed}, {"bound", bound}}
 }
 
-
 func binderOf(g *global) recv.Binder { return g.binder("") }
