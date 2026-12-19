@@ -29,7 +29,7 @@ func BenchmarkReceiveSealed(b *testing.B) {
 		b.Run(bc.name, func(b *testing.B) {
 			b.SetBytes(carriers << 22)
 			for range b.N {
-				o := recv.Options{Headers: hc, Opener: g.opener(""), Binder: binderOf(g)}
+				o := recv.Options{Headers: hc, Opener: g.opener("", nil, nil), Binder: binderOf(g)}
 				if _, err := recv.Receive(context.Background(), bytes.NewReader(bc.stream), io.Discard, o); err != nil {
 					b.Fatal(err)
 				}

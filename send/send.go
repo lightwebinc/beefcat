@@ -61,6 +61,9 @@ type Sender struct {
 	Challenge [32]byte
 	// Readers, when set, seals the stream to these identity keys.
 	Readers [][33]byte
+	// Groups, when set, seals the stream to these groups' receiving keys
+	// as well (package seal).
+	Groups []seal.Group
 	// Bound, when set, makes a bound stream to Readers' one key (which it
 	// must be): the sender hidden behind a stream key, postage only from
 	// the trees made out to that reader (wire, "bound stream").
@@ -144,9 +147,9 @@ func (s *Sender) Stream(ctx context.Context, r io.Reader, w io.Writer) (Stats, e
 		return st, ErrNoPostage
 	}
 	var sk *seal.Key
-	if len(s.Readers) > 0 {
+	if len(s.Readers)+len(s.Groups) > 0 {
 		var err error
-		if sk, err = seal.New(ctx, s.Wallet, s.Originator, st.Stream, header, s.Readers, s.Live, s.Bound != nil); err != nil {
+		if sk, err = seal.New(ctx, s.Wallet, s.Originator, st.Stream, header, s.Readers, s.Groups, s.Live, s.Bound != nil); err != nil {
 			return st, err
 		}
 		st.OneTime = s.Live != nil

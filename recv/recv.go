@@ -88,6 +88,26 @@ const (
 	RefusedNotForwardSecret verify.Code = "REFUSED-NOT-FS"
 )
 
+// Senders answers one question: may this identity send here? false is
+// REFUSED-UNTRUSTED. An error is no verdict: the reader stops without
+// one, and writes nothing more.
+type Senders interface {
+	May(ctx context.Context, identity [33]byte) (bool, error)
+}
+
+// Keys is the plainest Senders: a list of identity keys (-k).
+type Keys [][33]byte
+
+// May reports whether identity is one of the keys.
+func (k Keys) May(_ context.Context, identity [33]byte) (bool, error) {
+	for _, x := range k {
+		if x == identity {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Binder recomputes, with the reader's own wallet, the key a sender's
 // identity derives under wire.Protocol and keyID with this reader as
 // counterparty: a bound stream's stream key and its trees' funding keys.
@@ -141,9 +161,9 @@ type TipRange interface {
 type Options struct {
 	// Headers is the reader's own header source. Required.
 	Headers chaintracker.ChainTracker
-	// Trusted are the identity keys the reader takes data from. Empty
-	// takes any sender whose carriers verify, and Summary.Pinned is false.
-	Trusted [][33]byte
+	// Senders decides who may send here. Nil takes any sender whose
+	// carriers verify, and Summary.Pinned is false.
+	Senders Senders
 	// Spends, when set, is asked whether each funding output is spent by
 	// another transaction.
 	Spends nodeapi.SpendSource
@@ -196,7 +216,7 @@ type Summary struct {
 	// its signatures bear out.
 	Identity     [33]byte
 	HaveIdentity bool
-	// Pinned reports that Identity is one of Options.Trusted.
+	// Pinned reports that Options.Senders let Identity send.
 	Pinned bool
 	Stream [16]byte
 	// Carriers and Bytes count what was verified and written.
@@ -325,6 +345,21 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 	// A bound stream's sender, once opened, and the keys recomputed for it.
 	var sender, headKey [33]byte
 	bound := map[string]*ec.PublicKey{}
+	// mayVerdict is Options.Senders' answer for the stream's sender, asked
+	// once: every carrier names the same one.
+	var asked [33]byte
+	var mayAsked, mayVerdict bool
+	may := func(id [33]byte) (bool, error) {
+		if mayAsked && asked == id {
+			return mayVerdict, nil
+		}
+		ok, err := o.Senders.May(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		asked, mayAsked, mayVerdict = id, true, ok
+		return ok, nil
+	}
 	// A verdict is given only once everything accepted before it is
 	// recorded and written, so what it says was written, was.
 	refuse := func(code verify.Code, format string, args ...any) (Summary, error) {
@@ -550,8 +585,17 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 		// Trust is asked last, of a carrier that verified in full, so
 		// "untrusted" always means: genuine, and not from a sender you
 		// pinned.
-		if !h.Bound && len(o.Trusted) > 0 && !trusted(o.Trusted, h.Identity) {
-			return refuse(RefusedUntrusted, "this data verified, but its sender %x is not a key you pinned", h.Identity)
+		if !h.Bound && o.Senders != nil {
+			ok, err := may(h.Identity)
+			if err != nil {
+				if ferr := flush(); ferr != nil {
+					return s, ferr
+				}
+				return s, fmt.Errorf("carrier %d: asking whether %x may send here: %w", n, h.Identity, err)
+			}
+			if !ok {
+				return refuse(RefusedUntrusted, "this data verified, but its sender %x may not send here: not a key you pinned, nor one holding the permission you named", h.Identity)
+			}
 		}
 		data := c.data
 		if h.Sealed {
@@ -608,7 +652,7 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 				switch {
 				case o.BoundOnly:
 					return refuse(RefusedUnbound, "this bound stream was not opened, so its postage cannot be found made out to you")
-				case len(o.Trusted) > 0:
+				case o.Senders != nil:
 					return refuse(RefusedUntrusted, "this bound stream hides its sender inside, and it was not opened: no sender to compare with the keys you pinned")
 				}
 			} else {
@@ -648,8 +692,17 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 					if hk != h.Identity {
 						return refuse(RefusedUnbound, "the stream key %x is not the one %x makes out to you: the sender inside is not the one who signed", h.Identity, sender)
 					}
-					if len(o.Trusted) > 0 && !trusted(o.Trusted, sender) {
-						return refuse(RefusedUntrusted, "this data verified, but its sender %x is not a key you pinned", sender)
+					if o.Senders != nil {
+						ok, err := may(sender)
+						if err != nil {
+							if ferr := flush(); ferr != nil {
+								return s, ferr
+							}
+							return s, fmt.Errorf("carrier %d: asking whether %x may send here: %w", n, sender, err)
+						}
+						if !ok {
+							return refuse(RefusedUntrusted, "this data verified, but its sender %x may not send here: not a key you pinned, nor one holding the permission you named", sender)
+						}
 					}
 				}
 				fk, err := bind(pre.Tree)
@@ -665,7 +718,7 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 			}
 		}
 		if first {
-			s.Identity, s.HaveIdentity, s.Pinned = h.Identity, true, len(o.Trusted) > 0
+			s.Identity, s.HaveIdentity, s.Pinned = h.Identity, true, o.Senders != nil
 			if h.Bound {
 				s.BoundChecked = key != nil
 				if key != nil {
@@ -966,12 +1019,3 @@ var frameLimits = func() guard.Limits {
 	l.Transactions, l.BUMPs = 4, 4
 	return l
 }()
-
-func trusted(keys [][33]byte, id [33]byte) bool {
-	for _, k := range keys {
-		if k == id {
-			return true
-		}
-	}
-	return false
-}

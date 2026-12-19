@@ -34,7 +34,10 @@ are always printed.
 | `-o FILE` | | write the stream to a file instead of a connection; `-` is standard output |
 | `-chunk SIZE` | `4M` | data per carrier, at most 4M; bytes, or with `K` or `M` |
 | `-lines` | off | one carrier per line of input, sent as each line arrives |
-| `-to KEY` | none | seal the data to a reader's identity key; repeat, or separate several with commas, up to 16 |
+| `-to KEY` | none | seal the data to a reader's identity key, or to a borg group (`borg:HALL:ORIGIN:GROUP`, see [Groups and permissions](#groups-and-permissions-borg)); repeat, or separate several with commas, up to 16 |
+| `-group-max-age N` | `4320` (30 days) | refuse a group key whose epoch began more than N blocks below the tip; a duration such as `720h` is taken at ten minutes a block; `0` leaves only the organization's own limit |
+| `-group-cached` | off | when a group's current key cannot be confirmed on its chain, seal to the key this home last confirmed for it instead of stopping |
+| `-borg-hosts URL` | none | the borg hosts of the hall, for any `borg:` name; repeat, or separate with commas |
 | `-bound` | off | send a bound stream to the one `-to` reader: sealed, the sender hidden on the path, on postage made out to that reader (`fund -to KEY -wallet URL`) |
 | `-listener KEY` | the one `-to` key | the far end's identity key: refuse a far end whose greeting this key did not sign |
 | `-any-listener` | off | with one `-to` key, take a far end that is not that reader (no identity, or another key); the stream is then not forward secret |
@@ -130,7 +133,10 @@ been spent.
 | `-sealed-ok` | off | take a sealed stream without opening it: check everything and write none of its data; a plain stream is written as usual |
 | `-wallet URL` | the home's key | the BRC-100 wallet that opens sealed streams; without one, the home's identity |
 | `-bound` | off | take only bound streams: sealed to you, the sender hidden inside, on postage made out to you |
-| `-k KEY` | none | the sender's identity key; repeat, or separate several with commas. Any other sender is refused |
+| `-k KEY` | none | who may send: a sender's identity key, or `borg:HALL:ORIGIN:PERMISSION` for whoever holds that permission in a borg organization; repeat, or separate several with commas. Any other sender is refused |
+| `-group REF` | none | also open sealed streams as a member of this borg group, `borg:HALL:ORIGIN:GROUP`; repeat for several |
+| `-borg-fresh DURATION` | `30s` | how long a borg permission's answer is reused: a revoked permission is refused within this |
+| `-borg-stale DURATION` | `10m` | how long an allow stands while the organization cannot be read; `0` makes every failed read no verdict |
 | `-unspent` | off | also ask the chain view whether each funding output is spent by another transaction, and refuse data its sender retracted |
 | `-save FILE` | | write the data to FILE only if the whole stream verified, instead of standard output; FILE must not exist |
 | `-max-age N` | no limit | refuse a carrier whose postage was mined more than N blocks below the header source's tip; a duration such as `24h` is taken at ten minutes a block |
@@ -175,6 +181,44 @@ readers refuses it (`REFUSED-SEALED`, exit 4) and writes nothing. A wallet that 
 within two minutes, every call together, is no verdict (exit 1): a
 receiver opens unattended, so grant its wallet the `beefcat seal`
 protocol ahead of time if the wallet asks before decrypting.
+
+### Groups and permissions (borg)
+
+beefcat can read [borg](https://github.com/lightwebinc/borg)
+organizations for two things. Neither changes the stream: a group is
+one more reader, and a permission one more answer to "may this sender
+send here?". An organization is named by its hall and origin, as borg
+prints them (`borg:HALL:ORIGIN:...`, the origin in 72 hex digits), and
+read through `-borg-hosts` (two or more, so that one withholding is
+covered; a host is trusted for nothing), checked against your own
+header sources (which must serve full headers) and chain view (`-chain`).
+
+**Who may send.** `-k borg:HALL:ORIGIN:beefcat/send/ops` takes a stream
+from anyone who holds that permission in the organization, alongside
+any keys pinned with `-k`. One who does not is refused
+(`REFUSED-UNTRUSTED`, exit 4). An answer is reused for `-borg-fresh`, so
+a permission revoked in borg is refused within that. When the
+organization cannot be read, an allow from the last `-borg-stale`
+stands (and beefcat says so); with none, there is no verdict (exit 1).
+
+**Who may read.** `-to borg:HALL:ORIGIN:GROUP` seals to a group, named
+by its id or its name; you need not be in it. Before each send the
+group's current receiving key is looked up on its organization's chain:
+
+| Situation | Result |
+| --- | --- |
+| The current key, within the age limit | sealed to it |
+| A key whose epoch began more than `-group-max-age` blocks below the tip, or past the organization's own limit | refused, nothing sent (exit 1) |
+| An epoch lower than this home has seen of the group (kept in `groups.json` in the home) | refused, nothing sent (exit 1) |
+| The lookup cannot be confirmed | stopped, nothing sent (exit 1); `-group-cached` seals to the key this home last confirmed for the group's highest epoch, still within the age limit |
+
+A member opens with `-group borg:HALL:ORIGIN:GROUP` beside its own key
+(the home's, or `-wallet`): beefcat hands each group wrap to the borg
+client, which opens the epoch keys released to this member and gives
+back the stream key only. A member removed from a group cannot open a
+stream sealed after the epoch that removed them; streams they could
+already open stay open to them. A group and named people can share one
+stream, one wrap each, within the 16 readers. `-bound` takes no group.
 
 ### init
 
@@ -496,6 +540,8 @@ It exits 1 when any source cannot be used.
 | receive, `verify` | the far end; each header source, once for its chain check and at most once per carrier; with none named, a header service on this host first |
 | receive with `-max-age` or `-min-conf` | also the header source's tip, once per stream |
 | receive with `-unspent` | also the chain view, once per carrier |
+| send with `-to borg:...` | also the hall's borg hosts, the header sources and the chain view, once per group per send |
+| receive with `-k borg:...` or `-group` | also the hall's borg hosts, the header sources and the chain view: once per sender within `-borg-fresh`, and per sealed stream for a group |
 | `fund`, `sweep`, `withdraw` | the header source, the chain view and the settlement leg |
 | `withdraw` to an identity key | also the recipient's message box server |
 | `init`, `status` | nothing |

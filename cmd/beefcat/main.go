@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
@@ -107,7 +108,12 @@ type global struct {
 	headersDefault bool
 	found          string
 	foundSrc       *source
+	// borgc is the run's borg client, made on first use.
+	borgc *borgClient
 }
+
+// clock is the time borg's answers are dated and aged by. Tests move it.
+var clock = time.Now
 
 func (g *global) say(format string, args ...any) {
 	if !g.quiet {

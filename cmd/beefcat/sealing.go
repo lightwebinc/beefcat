@@ -34,8 +34,9 @@ var openReaderWallet = func(url string) (wallet.Interface, error) {
 // at walletURL, else the home's identity. A reader with neither has no
 // opener, and a sealed stream is refused for that. The wallet is opened
 // only when a sealed stream arrives: a reader of plain streams needs no
-// key.
-func (g *global) opener(walletURL string) recv.Opener {
+// key. With groups, a stream not sealed to the reader is tried as a
+// member of each group, through the borg client bc.
+func (g *global) opener(walletURL string, bc *borgClient, groups []borgRef) recv.Opener {
 	if walletURL == "" {
 		if _, err := os.Stat(filepath.Join(g.home, "identity.json")); err != nil {
 			return nil
@@ -58,6 +59,9 @@ func (g *global) opener(walletURL string) recv.Opener {
 			w = e.Signer()
 		}
 		k, err := seal.Open(ctx, w, "beefcat", sender, stream, b)
+		if errors.Is(err, seal.ErrNotForYou) && len(groups) > 0 {
+			k, err = bc.openGroups(ctx, w, groups, sender, stream, b)
+		}
 		if err != nil && !errors.Is(err, seal.ErrNotForYou) {
 			return nil, err
 		}
