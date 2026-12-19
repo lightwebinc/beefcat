@@ -230,6 +230,15 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	if *once || *recorded || *sealedOnly || *fsOnly {
 		return 0, usage("-once, -recorded, -sealed and -fs-only are for listening (-l)")
 	}
+	if *groupCached {
+		// The home keeps a group's key under its id: a name could have
+		// moved to another group since.
+		for _, ref := range to.borg {
+			if _, ok := groupIDHex(ref.what); !ok {
+				return 0, usage("-group-cached: name the group %q by its id (32 hex digits), not by its name: a name is read from the chain, which -group-cached does without", ref.what)
+			}
+		}
+	}
 	if n := len(to.keys) + len(to.borg); n > wire.MaxReaders {
 		return 0, usage("-to: %d readers, at most %d", n, wire.MaxReaders)
 	}

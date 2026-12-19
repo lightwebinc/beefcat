@@ -197,12 +197,18 @@ header sources (which must serve full headers) and chain view (`-chain`).
 from anyone who holds that permission in the organization, alongside
 any keys pinned with `-k`. One who does not is refused
 (`REFUSED-UNTRUSTED`, exit 4). An answer is reused for `-borg-fresh`, so
-a permission revoked in borg is refused within that. When the
+a permission revoked in borg is refused within that, also part way
+through one long stream (`-lines`): a carrier checked after the answer
+is that old asks again, and what was written before stays written. An
+organization that is halted, or whose latest token has an unmined spend
+(contested), lets no one send. When the
 organization cannot be read, an allow from the last `-borg-stale`
 stands (and beefcat says so); with none, there is no verdict (exit 1).
 
 **Who may read.** `-to borg:HALL:ORIGIN:GROUP` seals to a group, named
-by its id or its name; you need not be in it. Before each send the
+by its id or its name (a name is refused when any of the organization's
+groups cannot be read, since it might carry the name too); you need not
+be in it. Before each send the
 group's current receiving key is looked up on its organization's chain:
 
 | Situation | Result |
@@ -210,7 +216,7 @@ group's current receiving key is looked up on its organization's chain:
 | The current key, within the age limit | sealed to it |
 | A key whose epoch began more than `-group-max-age` blocks below the tip, or past the organization's own limit | refused, nothing sent (exit 1) |
 | An epoch lower than this home has seen of the group (kept in `groups.json` in the home) | refused, nothing sent (exit 1) |
-| The lookup cannot be confirmed | stopped, nothing sent (exit 1); `-group-cached` seals to the key this home last confirmed for the group's highest epoch, still within the age limit |
+| The lookup cannot be confirmed | stopped, nothing sent (exit 1); `-group-cached` seals to the key this home last confirmed for the group's highest epoch, still within the smaller of `-group-max-age` and the organization's own limit as that lookup read it. It takes the group by its id only |
 
 A member opens with `-group borg:HALL:ORIGIN:GROUP` beside its own key
 (the home's, or `-wallet`): beefcat hands each group wrap to the borg

@@ -223,7 +223,9 @@ func (c *borgClient) decider(hall string) (*enforce.Decider, error) {
 	if d, ok := c.dec[hall]; ok {
 		return d, nil
 	}
-	d := &enforce.Decider{Reader: r, AllowFor: c.fresh, DenyFor: min(c.fresh, enforce.DefaultDenyFor), StaleFor: c.stale, Now: c.now}
+	// Strict: a halted organization, or one whose tip has an unmined
+	// spend (contested), lets no one send.
+	d := &enforce.Decider{Reader: r, Strict: true, AllowFor: c.fresh, DenyFor: min(c.fresh, enforce.DefaultDenyFor), StaleFor: c.stale, Now: c.now}
 	c.dec[hall] = d
 	return d, nil
 }
@@ -290,18 +292,28 @@ func (s senders) May(ctx context.Context, id [33]byte) (bool, error) {
 	return false, nil
 }
 
+// groupIDHex reads a group named by its id, 32 hex digits.
+func groupIDHex(what string) ([borgrec.GroupIDLen]byte, bool) {
+	var id [borgrec.GroupIDLen]byte
+	b, err := hex.DecodeString(what)
+	if err != nil || len(b) != borgrec.GroupIDLen {
+		return id, false
+	}
+	copy(id[:], b)
+	return id, true
+}
+
 // groupID is the group named in org: its id in hex, or the one group whose
 // records carry that name.
 func groupID(ctx context.Context, org *borgreader.Org, what string) ([borgrec.GroupIDLen]byte, string, error) {
-	var id [borgrec.GroupIDLen]byte
-	if b, err := hex.DecodeString(what); err == nil && len(b) == borgrec.GroupIDLen {
-		copy(id[:], b)
+	if id, ok := groupIDHex(what); ok {
 		st, err := org.Group(ctx, id)
 		if err != nil {
 			return id, "", err
 		}
 		return id, st.Tip.Name, nil
 	}
+	var id [borgrec.GroupIDLen]byte
 	ids, err := org.GroupIDs()
 	if err != nil {
 		return id, "", err
@@ -320,12 +332,13 @@ func groupID(ctx context.Context, org *borgreader.Org, what string) ([borgrec.Gr
 		}
 	}
 	switch {
+	case len(errs) > 0:
+		// A group that could not be read may carry the name too.
+		return id, "", fmt.Errorf("%d group(s) could not be read, so the name %q does not name one group for certain: name it by its id: %w", len(errs), what, errors.Join(errs...))
 	case found == 1:
 		return id, what, nil
 	case found > 1:
 		return id, "", fmt.Errorf("%d groups are named %q: name it by its id", found, what)
-	case len(errs) > 0:
-		return id, "", fmt.Errorf("no group named %q could be read: %w", what, errors.Join(errs...))
 	}
 	return id, "", fmt.Errorf("the organization has no group named %q", what)
 }
@@ -347,7 +360,7 @@ func (c *borgClient) receiving(ctx context.Context, ref borgRef, maxAge uint32, 
 		return g, err
 	}
 	if !cached {
-		return g, fmt.Errorf("%s: the group's current key could not be confirmed on its chain: %w. Nothing was sent. -group-cached seals to the key this home last confirmed", ref, err)
+		return g, fmt.Errorf("%s: the group's current key could not be confirmed on its chain: %w. Nothing was sent. -group-cached, with the group named by its id, seals to the key this home last confirmed", ref, err)
 	}
 	k, r, ok := c.cachedKey(ref)
 	if !ok {
@@ -357,19 +370,24 @@ func (c *borgClient) receiving(ctx context.Context, ref borgRef, maxAge uint32, 
 	if terr != nil {
 		return g, fmt.Errorf("%s: the group's current key could not be confirmed (%w), and the header sources gave no tip to hold the last confirmed key to its age limit: %v. Nothing was sent", ref, err, terr)
 	}
-	// The epoch's beginning was confirmed on the chain; a tip below it is
-	// a source behind that block, which makes the key no older.
-	if age := tip - min(tip, r.Began); maxAge > 0 && age > maxAge {
-		return g, fmt.Errorf("%w: %s epoch %d began at height %d, %d block(s) below tip %d, and the limit is %d (-group-max-age); its current key could not be confirmed either: %v", errGroupAge, ref, r.ReceiveEpoch, r.Began, age, tip, maxAge, err)
+	// The limit is the smaller of -group-max-age and the organization's
+	// own, as the confirmed lookup read it. The epoch's beginning was
+	// confirmed on the chain; a tip below it is a source behind that
+	// block, which makes the key no older.
+	limit, by := uint64(maxAge), "-group-max-age"
+	if r.RotateEvery != nil && *r.RotateEvery > 0 && (limit == 0 || *r.RotateEvery < limit) {
+		limit, by = *r.RotateEvery, "the organization's own limit"
+	}
+	if age := tip - min(tip, r.Began); limit > 0 && uint64(age) > limit {
+		return g, fmt.Errorf("%w: %s epoch %d began at height %d, %d block(s) below tip %d, and the limit is %d (%s); its current key could not be confirmed either: %v", errGroupAge, ref, r.ReceiveEpoch, r.Began, age, tip, limit, by, err)
 	}
 	pub, perr := hex.DecodeString(r.Receive)
 	key, kerr := ec.PublicKeyFromBytes(pub)
 	if perr != nil || kerr != nil {
 		return g, fmt.Errorf("%s: the home's record of the group holds no usable key", ref)
 	}
-	id, _ := hex.DecodeString(k[strings.LastIndex(k, ":")+1:])
-	gc := groupseal.Context{Hall: ref.hall, Origin: ref.origin, Epoch: uint32(r.ReceiveEpoch)} //nolint:gosec // borg bounds epochs to 32 bits
-	copy(gc.Group[:], id)
+	id, _ := groupIDHex(k[strings.LastIndex(k, ":")+1:])
+	gc := groupseal.Context{Hall: ref.hall, Origin: ref.origin, Group: id, Epoch: uint32(r.ReceiveEpoch)} //nolint:gosec // borg bounds epochs to 32 bits
 	say("WARNING: %s could not be confirmed (%v); sealing to the key of epoch %d this home confirmed at %s, as -group-cached asks. A member removed since then may open this stream", ref, err, r.ReceiveEpoch, r.Confirmed.Format(time.RFC3339))
 	return seal.Group{Key: key, Context: gc}, nil
 }
@@ -380,11 +398,12 @@ func (c *borgClient) cachedKey(ref borgRef) (string, home.Group, bool) {
 	if c.groups == nil {
 		return "", home.Group{}, false
 	}
-	prefix := ref.hall + ":" + hex.EncodeToString(ref.origin[:]) + ":"
-	k, r, ok := c.groups.Find(func(key string, r home.Group) bool {
-		id, found := strings.CutPrefix(key, prefix)
-		return found && (id == strings.ToLower(ref.what) || r.Name == ref.what)
-	})
+	id, ok := groupIDHex(ref.what)
+	if !ok {
+		return "", home.Group{}, false
+	}
+	k := groupKey(ref.hall, ref.origin, id)
+	r, ok := c.groups.Get(k)
 	if !ok || r.Receive == "" || r.ReceiveEpoch != r.Epoch {
 		return "", home.Group{}, false
 	}
@@ -423,10 +442,16 @@ func (c *borgClient) lookup(ctx context.Context, ref borgRef, maxAge uint32) (se
 		return out, fmt.Errorf("%w: %s epoch %d began at height %d, %d block(s) below tip %d, and the limit is %d (-group-max-age): the organization has not rotated its key", errGroupAge, ref, rc.Epoch, began, org.TipHeight-began, org.TipHeight, maxAge)
 	}
 	if c.groups != nil {
+		st, err := org.Group(ctx, id)
+		if err != nil {
+			return out, err
+		}
+		rotate := st.Tip.RotateEvery
 		key := hex.EncodeToString(rc.Key.Compressed())
-		err := c.groups.Update(groupKey(ref.hall, ref.origin, id), func(g *home.Group) {
+		err = c.groups.Update(groupKey(ref.hall, ref.origin, id), func(g *home.Group) {
 			g.Name, g.Epoch = name, rc.Epoch
 			g.Receive, g.ReceiveEpoch, g.Began, g.Confirmed = key, rc.Epoch, began, c.now()
+			g.RotateEvery = &rotate
 		})
 		if err != nil {
 			return out, fmt.Errorf("recording the group in the home: %w", err)

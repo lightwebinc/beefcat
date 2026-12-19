@@ -63,6 +63,8 @@ type borgOrg struct {
 	// epoch is the current one; began the gseq each epoch began at.
 	epoch uint64
 	began map[uint64]uint64
+	// rotate is the group's own age limit, in blocks.
+	rotate uint64
 }
 
 var dev = borgtest.Devices[0]
@@ -70,13 +72,20 @@ var dev = borgtest.Devices[0]
 // newBorgOrg mints it with members in epoch 0 and sender bound to the role.
 func newBorgOrg(t *testing.T, sender borgtest.Party, members ...borgtest.Party) *borgOrg {
 	t.Helper()
+	return newBorgOrgRotating(t, 0, sender, members...)
+}
+
+// newBorgOrgRotating is newBorgOrg with the group's own age limit.
+func newBorgOrgRotating(t *testing.T, rotate uint64, sender borgtest.Party, members ...borgtest.Party) *borgOrg {
+	t.Helper()
 	w := borgtest.NewWorld()
-	b := &borgOrg{w: w, o: borgtest.NewOrg(w, borgtest.Hall, borgtest.Root, "beefcat"), id: borgtest.GroupID("beefcat-team"), began: map[uint64]uint64{}}
+	b := &borgOrg{w: w, o: borgtest.NewOrg(w, borgtest.Hall, borgtest.Root, "beefcat"), id: borgtest.GroupID("beefcat-team"), began: map[uint64]uint64{}, rotate: rotate}
 	o := b.o
 	for _, m := range members {
 		b.members = append(b.members, m.Pub())
 	}
 	g0 := o.GroupRecord(b.id, 0, 0, 0, [32]byte{}, nil, b.members, nil)
+	g0.RotateEvery = b.rotate
 	e0, c0 := o.Group(borgtest.Root, g0)
 	grant := o.Grant(borgtest.Root, sender, "member", later, false)
 	def := o.Policy(borgtest.Root, borgrec.Policy{Kind: borgrec.KindDefinition, Role: "sender", Permissions: []string{"beefcat/send/ops"}})
@@ -99,6 +108,7 @@ func (b *borgOrg) release(t *testing.T, e uint64, commitment [32]byte, members .
 	}
 	b.gseq++
 	g := o.GroupRecord(b.id, b.gseq, e, b.epochSeq(e), b.last, b.members, nil, nil)
+	g.RotateEvery = b.rotate
 	g.Wraps = [][32]byte{o.Wrap(borgtest.Root, wr)}
 	ent, c := o.Group(borgtest.Root, g)
 	o.Step(dev, []borgrec.Entry{ent}, nil)
@@ -116,6 +126,7 @@ func (b *borgOrg) remove(t *testing.T, gone borgtest.Party, stay ...borgtest.Par
 	epoch := b.epoch + 1
 	b.began[epoch] = b.gseq
 	g := o.GroupRecord(b.id, b.gseq, epoch, b.gseq, b.last, b.members, nil, [][]byte{gone.Pub()})
+	g.RotateEvery = b.rotate
 	ent, c := o.Group(borgtest.Root, g)
 	o.Step(dev, []borgrec.Entry{ent}, nil)
 	b.last, b.epoch = c, epoch
@@ -254,8 +265,9 @@ func TestGroupLookupRefusals(t *testing.T) {
 	team := cur.ref("Team")
 	data := random(500)
 	out := filepath.Join(t.TempDir(), "s")
+	to := team
 	send := func(hosts string, extra ...string) (int, string) {
-		code, _, e := cat(t, data, append([]string{"-home", r.home, "-o", out, "-to", team, "-borg-hosts", hosts}, extra...)...)
+		code, _, e := cat(t, data, append([]string{"-home", r.home, "-o", out, "-to", to, "-borg-hosts", hosts}, extra...)...)
 		return code, e
 	}
 	if code, e := send(curHosts); code != 0 {
@@ -277,7 +289,12 @@ func TestGroupLookupRefusals(t *testing.T) {
 	if got := r.postageLeft(r.home); got != left {
 		t.Fatalf("postage spent on a send that stopped: %s, was %s", got, left)
 	}
-	// The explicit override seals to epoch 1's key, which alice opens.
+	// The explicit override names the group by its id, and seals to
+	// epoch 1's key, which alice opens.
+	if code, e := send(staleHosts, "-group-cached"); code != exitUsage || !strings.Contains(e, "by its id") {
+		t.Fatalf("-group-cached by name: exit %d\n%s", code, e)
+	}
+	to = cur.ref(hex.EncodeToString(cur.id[:]))
 	code, e := send(staleHosts, "-group-cached")
 	if code != 0 || !strings.Contains(e, "-group-cached") {
 		t.Fatalf("-group-cached: exit %d\n%s", code, e)
@@ -477,5 +494,117 @@ func TestBorgRevokedMidStream(t *testing.T) {
 	out.Reset()
 	if _, err := recv.Receive(context.Background(), bytes.NewReader(r.stream(data, "-chunk", "1000")), &out, o); err != nil || calls != 1 {
 		t.Fatalf("keys: %d calls: %v", calls, err)
+	}
+}
+
+// -group-cached holds the cached key to the organization's own age limit
+// as the confirmed lookup recorded it, and a record written without it to
+// -group-max-age alone.
+func TestGroupCachedRotateEvery(t *testing.T) {
+	r := newRig(t, 16)
+	alice, _ := r.readerHome()
+	b := newBorgOrgRotating(t, 3, partyOf(t, "sender", r.home), partyOf(t, "alice", alice))
+	hosts := b.serve(t)
+	to := b.ref(hex.EncodeToString(b.id[:]))
+	send := func(extra ...string) (int, string) {
+		code, _, e := cat(t, random(100), append([]string{"-home", r.home, "-o", filepath.Join(t.TempDir(), "s"), "-to", to, "-borg-hosts", hosts}, extra...)...)
+		return code, e
+	}
+	if code, e := send(); code != 0 {
+		t.Fatalf("exit %d\n%s", code, e)
+	}
+	rec, err := home.LoadGroups(r.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := groupKey(b.o.Hall, b.o.Origin, b.id)
+	if g, _ := rec.Get(key); g.RotateEvery == nil || *g.RotateEvery != 3 {
+		t.Fatalf("the home did not record the organization's limit: %+v", g)
+	}
+	for range 3 {
+		b.o.Step(dev, nil, nil)
+	}
+	for _, h := range b.hosts {
+		h.Close()
+	}
+	if code, e := send("-group-cached"); code != exitError || !strings.Contains(e, "organization's own limit") {
+		t.Fatalf("past the organization's limit: exit %d\n%s", code, e)
+	}
+	// A record from before the field: -group-max-age alone.
+	path := filepath.Join(r.home, "groups.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]map[string]map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	delete(doc["groups"][key], "rotate_every")
+	raw, _ = json.Marshal(doc)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, e := send("-group-cached"); code != 0 {
+		t.Fatalf("an old record: exit %d\n%s", code, e)
+	}
+}
+
+// A contested organization (an unmined spend of its tip's token) and a
+// halted one let no one send (Strict).
+func TestBorgSendersStrict(t *testing.T) {
+	r := newRig(t, 4)
+	b := newBorgOrg(t, partyOf(t, "sender", r.home))
+	hosts := b.serve(t)
+	s := r.stream(random(100))
+	ver := func() (int, []byte, string) {
+		return cat(t, s, "verify", "-network", "regtest", "-headers", r.url, "-k", b.ref("beefcat/send/ops"), "-borg-hosts", hosts)
+	}
+	if code, _, e := ver(); code != 0 {
+		t.Fatalf("live: exit %d\n%s", code, e)
+	}
+	b.w.Unmined(borgrec.Outpoint(b.o.Tip(), borgrec.VoutToken))
+	code, out, e := ver()
+	refused(t, "REFUSED-UNTRUSTED", code, out, e)
+
+	// Halted: the spender is no token, which a borg host does not hold,
+	// so the world's own host answers it here.
+	h := newBorgOrg(t, partyOf(t, "sender", r.home))
+	h.o.Halt(dev)
+	old := openBorgBackends
+	openBorgBackends = func(context.Context, *global, []string) (*borgBackends, error) {
+		return &borgBackends{
+			hosts:   func(string) ([]borgreader.Host, error) { return []borgreader.Host{h.w.Host()}, nil },
+			spends:  h.w.Spends(),
+			headers: h.w.Headers(),
+		}, nil
+	}
+	t.Cleanup(func() { openBorgBackends = old })
+	code, out, e = ver()
+	refused(t, "REFUSED-UNTRUSTED", code, out, e)
+}
+
+// A group named by name, where another group cannot be read, is refused:
+// the name might be that group's too. By its id it is found.
+func TestGroupNameWithAnUnreadableGroup(t *testing.T) {
+	r := newRig(t, 8)
+	alice, _ := r.readerHome()
+	b := newBorgOrg(t, partyOf(t, "sender", r.home), partyOf(t, "alice", alice))
+	other := borgtest.GroupID("beefcat-other")
+	g := b.o.GroupRecord(other, 0, 0, 0, [32]byte{}, nil, [][]byte{partyOf(t, "alice", alice).Pub()}, nil)
+	g.Name = "Other"
+	ent, c := b.o.Group(borgtest.Root, g)
+	b.o.Step(dev, []borgrec.Entry{ent}, nil)
+	b.w.HideCarrier(c)
+	hosts := b.serve(t)
+	send := func(to string) (int, string) {
+		code, _, e := cat(t, random(100), "-home", r.home, "-o", filepath.Join(t.TempDir(), "s"), "-to", to, "-borg-hosts", hosts)
+		return code, e
+	}
+	if code, e := send(b.ref("Team")); code != exitError || !strings.Contains(e, "name it by its id") {
+		t.Fatalf("by name: exit %d\n%s", code, e)
+	}
+	if code, e := send(b.ref(hex.EncodeToString(b.id[:]))); code != 0 {
+		t.Fatalf("by id: exit %d\n%s", code, e)
 	}
 }

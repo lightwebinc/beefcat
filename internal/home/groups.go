@@ -25,10 +25,14 @@ type Group struct {
 	// began at height Began, confirmed at Confirmed. It is good only while
 	// ReceiveEpoch is Epoch: a higher epoch seen without its key leaves
 	// no key to seal to.
-	Receive      string    `json:"receive,omitempty"`
-	ReceiveEpoch uint64    `json:"receive_epoch,omitempty"`
-	Began        uint32    `json:"began,omitempty"`
-	Confirmed    time.Time `json:"confirmed,omitzero"`
+	Receive      string `json:"receive,omitempty"`
+	ReceiveEpoch uint64 `json:"receive_epoch,omitempty"`
+	Began        uint32 `json:"began,omitempty"`
+	// RotateEvery is the organization's own age limit for the epoch's key
+	// (blocks; 0 for none), as the confirmed lookup read it. A record
+	// written without it (nil) is held to the sender's limit only.
+	RotateEvery *uint64   `json:"rotate_every,omitempty"`
+	Confirmed   time.Time `json:"confirmed,omitzero"`
 }
 
 // Groups is the home's record of groups, in groups.json. Every change is
@@ -75,7 +79,7 @@ func (g *Groups) Update(key string, f func(*Group)) error {
 	r := old
 	f(&r)
 	r.Gseq, r.Epoch = max(r.Gseq, old.Gseq), max(r.Epoch, old.Epoch)
-	if r == old {
+	if sameGroup(r, old) {
 		return nil
 	}
 	g.G[key] = r
@@ -94,19 +98,8 @@ func (g *Groups) Update(key string, f func(*Group)) error {
 	return err
 }
 
-// Find is the one record under a key that match accepts; false when none
-// or several do.
-func (g *Groups) Find(match func(key string, r Group) bool) (string, Group, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	var k string
-	var r Group
-	n := 0
-	for key, x := range g.G {
-		if match(key, x) {
-			k, r = key, x
-			n++
-		}
-	}
-	return k, r, n == 1
+func sameGroup(a, b Group) bool {
+	ra, rb := a.RotateEvery, b.RotateEvery
+	a.RotateEvery, b.RotateEvery = nil, nil
+	return a == b && (ra == rb || (ra != nil && rb != nil && *ra == *rb))
 }
