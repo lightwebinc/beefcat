@@ -37,6 +37,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"slices"
@@ -44,6 +45,7 @@ import (
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
+	"github.com/lightwebinc/bcommon/groupseal"
 	"github.com/lightwebinc/bcommon/keyed"
 
 	"github.com/lightwebinc/beefcat/wire"
@@ -62,6 +64,51 @@ var (
 
 // OneTimeDomain is the domain string of a one-time wrap's key.
 const OneTimeDomain = "beefcat one-time wrap v1"
+
+// GroupDomain opens the associated data of a group's wrap.
+const GroupDomain = "beefcat group wrap v1"
+
+// Group is a group reader: the receiving key of its current epoch and the
+// epoch it names (borg's [hall, origin], the group and the epoch).
+type Group struct {
+	Key     *ec.PublicKey
+	Context groupseal.Context
+}
+
+// GroupAAD is the associated data of a group's wrap for a stream from
+// sender (the key the header names): a copy of the stream signed again by
+// someone else names another sender, and its group wraps do not open.
+func GroupAAD(sender [33]byte, stream [16]byte) []byte {
+	b := make([]byte, 0, len(GroupDomain)+33+16)
+	b = append(b, GroupDomain...)
+	b = append(b, sender[:]...)
+	return append(b, stream[:]...)
+}
+
+// groupWrap wraps k for group g with the randomness rnd (crypto/rand when
+// nil; fixed only in a vector).
+func groupWrap(rnd io.Reader, g Group, sender [33]byte, stream [16]byte, k [32]byte) ([]byte, error) {
+	wrap, err := groupseal.Seal(rnd, g.Key, g.Context, GroupAAD(sender, stream), k[:])
+	if err != nil {
+		return nil, fmt.Errorf("seal: wrapping for the group: %w", err)
+	}
+	if len(wrap) != wire.WrapLen {
+		return nil, fmt.Errorf("seal: a group wrap of %d bytes, not %d", len(wrap), wire.WrapLen)
+	}
+	return wrap, nil
+}
+
+// FromGroup is the stream key a member's borg client opened from a group
+// wrap, checked against the block's commitment: the group envelope does
+// not commit to its key, so the commitment is what says the key is the
+// stream's.
+func FromGroup(k []byte, b wire.SealBlock) (*Key, error) {
+	key, err := keyed.CheckOpened(k, b.Commitment)
+	if err != nil {
+		return nil, ErrNotForYou
+	}
+	return newKey(key, b)
+}
 
 // Key is one stream's content key, ready to seal or open its carriers.
 type Key struct {
@@ -119,9 +166,12 @@ func (k *Key) Forget() { clear(k.k[:]) }
 // as the sender), so a reader opens them without knowing who sent the
 // stream: the identity travels inside. The one-time key is in the seal
 // block either way it is used, and dropped when New returns.
-func New(ctx context.Context, w wallet.Interface, originator string, stream [16]byte, sender [33]byte, readers [][33]byte, live *Live, anonymous bool) (*Key, error) {
-	if len(readers) < 1 || len(readers) > wire.MaxReaders {
-		return nil, fmt.Errorf("seal: %d readers, 1 to %d", len(readers), wire.MaxReaders)
+func New(ctx context.Context, w wallet.Interface, originator string, stream [16]byte, sender [33]byte, readers [][33]byte, groups []Group, live *Live, anonymous bool) (*Key, error) {
+	if n := len(readers) + len(groups); n < 1 || n > wire.MaxReaders {
+		return nil, fmt.Errorf("seal: %d readers, 1 to %d", n, wire.MaxReaders)
+	}
+	if anonymous && len(groups) > 0 {
+		return nil, errors.New("seal: a bound stream is sealed to one person, not to a group")
 	}
 	k, err := keyed.SampleKey(nil)
 	if err != nil {
@@ -185,6 +235,13 @@ func New(ctx context.Context, w wallet.Interface, originator string, stream [16]
 			return nil, fmt.Errorf("seal: the wallet wrapped the key in %d bytes, not %d", len(res.Ciphertext), wire.WrapLen)
 		}
 		b.Wraps = append(b.Wraps, res.Ciphertext)
+	}
+	for _, g := range groups {
+		wrap, err := groupWrap(nil, g, sender, stream, k)
+		if err != nil {
+			return nil, err
+		}
+		b.Wraps = append(b.Wraps, wrap)
 	}
 	return newKey(k, b)
 }

@@ -125,6 +125,20 @@ one-time key (33), the listener's one-time key (33), the sender's identity
 key (33), the stream id (16) and the greeting's challenge (32). It
 replaces the listener's identity wrap (`seal/testdata/onetime-v1.json`).
 
+A group's wrap is the stream key sealed with bcommon's group envelope
+(`groupseal`, version 1: the one envelope every application seals to a
+borg group with) to the receiving key of the group's current epoch,
+under the context of borg's hall, origin, group and epoch, with the
+associated data the 21 bytes `beefcat group wrap v1`, the key the header
+names (33) and the stream id (16). It is 80 bytes and sits among the
+people's wraps in the same reader slots; the seal block does not change.
+It names no group or epoch: a member tries the epochs its borg client
+holds. The envelope does not commit to its key, so the opened key is
+held to the seal block's commitment like any other. A bound stream has
+no group wraps (`seal/testdata/group-v1.json`: a fixed receiving key,
+context, sender, stream, content key and the randomness the envelope's
+ephemeral key is hedged from, with the wrap they give).
+
 Forward secrecy holds only when the sender knows its listener: it named
 it (`-listener`, or as the one `-to` reader) and checked the signed
 greeting. With two or more `-to` readers and no `-listener`, a relay

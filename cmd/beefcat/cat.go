@@ -23,6 +23,7 @@ import (
 	"github.com/lightwebinc/bcommon/termsafe"
 	"github.com/lightwebinc/bcommon/verify"
 
+	"github.com/lightwebinc/beefcat/internal/home"
 	"github.com/lightwebinc/beefcat/internal/seen"
 	"github.com/lightwebinc/beefcat/recv"
 	"github.com/lightwebinc/beefcat/seal"
@@ -67,6 +68,58 @@ func (k *keyList) Set(s string) error {
 	return nil
 }
 
+// keysOrBorg is a flag of identity keys and, where parse is set, borg
+// names (borg:HALL:ORIGIN:NAME).
+type keysOrBorg struct {
+	keys  keyList
+	borg  []borgRef
+	parse func(string) (borgRef, error)
+}
+
+func (k *keysOrBorg) String() string {
+	return fmt.Sprintf("%d key(s), %d borg name(s)", len(k.keys), len(k.borg))
+}
+
+func (k *keysOrBorg) Set(s string) error {
+	for _, part := range strings.Split(s, ",") {
+		if isBorg(part) {
+			r, err := k.parse(part)
+			if err != nil {
+				return err
+			}
+			k.borg = append(k.borg, r)
+			continue
+		}
+		if err := k.keys.Set(part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// borgList is a flag of borg names only.
+type borgList struct {
+	refs  []borgRef
+	parse func(string) (borgRef, error)
+}
+
+func (b *borgList) String() string { return fmt.Sprintf("%d borg name(s)", len(b.refs)) }
+
+func (b *borgList) Set(s string) error {
+	r, err := b.parse(s)
+	if err != nil {
+		return err
+	}
+	b.refs = append(b.refs, r)
+	return nil
+}
+
+// borgFlags are where borg is read from, and how fresh its answers are.
+type borgFlags struct {
+	hosts        specList
+	fresh, stale time.Duration
+}
+
 // blockSpan is a count of blocks: a number, or a duration taken at ten
 // minutes a block and rounded up.
 type blockSpan uint32
@@ -92,7 +145,10 @@ const maxAgeUsage = "postage older than this is not used: a count of blocks belo
 
 // recvFlags are the flags of a reader.
 type recvFlags struct {
-	keys    keyList
+	senders keysOrBorg
+	// groups are the borg groups a member opens sealed streams as.
+	groups  borgList
+	borg    borgFlags
 	unspent bool
 	save    string
 	maxAge  blockSpan
@@ -108,11 +164,16 @@ type recvFlags struct {
 }
 
 func (rf *recvFlags) any() bool {
-	return len(rf.keys) > 0 || rf.unspent || rf.save != "" || rf.minConf > 1 || rf.seen != "" || rf.sealedOK || rf.wallet != ""
+	return len(rf.senders.keys) > 0 || len(rf.senders.borg) > 0 || len(rf.groups.refs) > 0 || rf.unspent || rf.save != "" || rf.minConf > 1 || rf.seen != "" || rf.sealedOK || rf.wallet != ""
 }
 
 func addRecvFlags(fs *flag.FlagSet, rf *recvFlags) {
-	fs.Var(&rf.keys, "k", "receive: the sender's identity key (66 hex characters); repeat or separate with commas for several. Data from any other sender is refused")
+	rf.senders.parse, rf.groups.parse = parseBorgPermission, parseBorgGroup
+	fs.Var(&rf.senders, "k", "receive: who may send: a sender's identity key (66 hex characters), or borg:HALL:ORIGIN:PERMISSION for whoever holds that permission in a borg organization (such as beefcat/send/NAME); repeat or separate with commas for several. Data from any other sender is refused")
+	fs.Var(&rf.groups, "group", "receive: open sealed streams also as a member of this borg group, borg:HALL:ORIGIN:GROUP (the group's id in hex, or its name); repeat for several")
+	fs.Var(&rf.borg.hosts, "borg-hosts", "the borg hosts of the hall, for borg names in -k, -to and -group; repeat, or separate with commas: two or more, so that one withholding is covered")
+	fs.DurationVar(&rf.borg.fresh, "borg-fresh", defaultBorgFresh, "receive: how long a borg permission's answer is reused: a permission revoked is refused within this")
+	fs.DurationVar(&rf.borg.stale, "borg-stale", 10*time.Minute, "receive: how long an allow stands when the organization cannot be read; 0 refuses to decide then")
 	fs.BoolVar(&rf.unspent, "unspent", false, "receive: also ask the chain view whether each funding output is spent by another transaction, and refuse data its sender retracted")
 	fs.StringVar(&rf.save, "save", "", "receive: write the data to FILE only if the whole stream verified, instead of standard output")
 	fs.UintVar(&rf.minConf, "min-conf", 1, "receive: refuse postage with fewer confirmations than this; the block that mined it is the first")
@@ -132,10 +193,14 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	recorded := fs.Bool("recorded", false, "receive: also take a stream made ahead of time (beefcat -o), which answers no challenge")
 	sealedOnly := fs.Bool("sealed", false, "receive: take only sealed streams, and tell senders so")
 	fsOnly := fs.Bool("fs-only", false, "receive: take only forward secret streams, sealed with a one-time wrap for this connection; implies -sealed")
-	var to, listener keyList
+	var listener keyList
+	to := keysOrBorg{parse: parseBorgGroup}
+	var groupAge blockSpan = defaultGroupAge
 	fs.Var(&listener, "listener", "send: the far end's identity key (66 hex characters); refuse a far end whose greeting this key did not sign, so a relay cannot pass its challenge through. One -to key is taken as the listener unless -any-listener")
 	anyListener := fs.Bool("any-listener", false, "send: with one -to key, take a far end that is not that reader: one with no identity (an unsigned greeting) or another key; the stream is then not forward secret")
-	fs.Var(&to, "to", "send: seal the stream to this reader's identity key (66 hex characters); repeat or separate with commas, up to 16")
+	fs.Var(&to, "to", "send: seal the stream to this reader's identity key (66 hex characters), or to a borg group, borg:HALL:ORIGIN:GROUP (its id in hex, or its name), whose current key is looked up on its organization's chain before the send; repeat or separate with commas, up to 16")
+	fs.Var(&groupAge, "group-max-age", "send: refuse a group key whose epoch began more than this long ago: a count of blocks, or a duration such as 720h; 0 leaves only the organization's own limit")
+	groupCached := fs.Bool("group-cached", false, "send: when a group's current key cannot be confirmed on its chain, seal to the key this home last confirmed for it, instead of stopping (a member removed since may open the stream)")
 	out := fs.String("o", "", "send: write the stream to FILE (- is standard output) instead of a connection")
 	chunk := fs.String("chunk", "4M", "send: data per carrier, at most 4M (bytes, or with K or M)")
 	lines := fs.Bool("lines", false, "send: one carrier per line of input, sent as it arrives")
@@ -151,8 +216,11 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 		if len(pos) > 0 || *out != "" {
 			return 0, usage("-l takes no HOST PORT and no -o")
 		}
-		if len(to) > 0 || len(listener) > 0 {
-			return 0, usage("-to and -listener are for sending")
+		if len(to.keys)+len(to.borg) > 0 || len(listener) > 0 || *groupCached {
+			return 0, usage("-to, -listener and -group-cached are for sending")
+		}
+		if rf.sealedOK && len(rf.groups.refs) > 0 {
+			return 0, usage("-sealed-ok opens nothing: it takes no -group")
 		}
 		if *fsOnly && (*recorded || rf.sealedOK) {
 			return 0, usage("-fs-only takes no -recorded or -sealed-ok: a recorded stream has no one-time wrap, and -sealed-ok opens nothing")
@@ -162,8 +230,17 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	if *once || *recorded || *sealedOnly || *fsOnly {
 		return 0, usage("-once, -recorded, -sealed and -fs-only are for listening (-l)")
 	}
-	if len(to) > wire.MaxReaders {
-		return 0, usage("-to: %d readers, at most %d", len(to), wire.MaxReaders)
+	if *groupCached {
+		// The home keeps a group's key under its id: a name could have
+		// moved to another group since.
+		for _, ref := range to.borg {
+			if _, ok := groupIDHex(ref.what); !ok {
+				return 0, usage("-group-cached: name the group %q by its id (32 hex digits), not by its name: a name is read from the chain, which -group-cached does without", ref.what)
+			}
+		}
+	}
+	if n := len(to.keys) + len(to.borg); n > wire.MaxReaders {
+		return 0, usage("-to: %d readers, at most %d", n, wire.MaxReaders)
 	}
 	if len(listener) > 1 {
 		return 0, usage("-listener names one key")
@@ -171,11 +248,11 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	if *anyListener && len(listener) > 0 {
 		return 0, usage("-any-listener and -listener contradict each other")
 	}
-	if rf.bound && len(to) != 1 {
-		return 0, usage("-bound sends to one reader: give its key with -to, once")
+	if rf.bound && (len(to.keys) != 1 || len(to.borg) > 0) {
+		return 0, usage("-bound sends to one reader: give its key with -to, once (postage is made out to a person, not a group)")
 	}
 	if rf.any() {
-		return 0, usage("-k, -unspent, -save, -min-conf, -seen, -sealed-ok and -wallet are for receiving (-l, or beefcat verify)")
+		return 0, usage("-k, -group, -unspent, -save, -min-conf, -seen, -sealed-ok and -wallet are for receiving (-l, or beefcat verify)")
 	}
 	size, err := parseSize(*chunk)
 	if err != nil || size > wire.MaxData {
@@ -186,17 +263,17 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 		if len(listener) > 0 {
 			return 0, usage("-listener is for sending to a listener, not to a file")
 		}
-		return g.sendTo(ctx, "", *out, size, *lines, *wait, uint32(rf.maxAge), to, nil, rf.bound)
+		return g.sendTo(ctx, "", *out, size, *lines, *wait, uint32(rf.maxAge), to.keys, nil, rf.bound, groupSend{to.borg, uint32(groupAge), *groupCached, rf.borg})
 	case *out == "" && len(pos) == 2:
 		var lk *[33]byte
 		switch {
 		case len(listener) == 1:
 			lk = &listener[0]
-		case len(to) == 1 && !*anyListener:
+		case len(to.keys) == 1 && len(to.borg) == 0 && !*anyListener:
 			// One reader over a connection names the listener.
-			lk = &to[0]
+			lk = &to.keys[0]
 		}
-		return g.sendTo(ctx, net.JoinHostPort(pos[0], pos[1]), "", size, *lines, *wait, uint32(rf.maxAge), to, lk, rf.bound)
+		return g.sendTo(ctx, net.JoinHostPort(pos[0], pos[1]), "", size, *lines, *wait, uint32(rf.maxAge), to.keys, lk, rf.bound, groupSend{to.borg, uint32(groupAge), *groupCached, rf.borg})
 	}
 	return 0, usage("beefcat HOST PORT, beefcat -o FILE, or beefcat -l PORT (beefcat help)")
 }
@@ -233,9 +310,26 @@ func greetedBy(greet wire.Greeting, listener *[33]byte, to keyList) (*seal.Live,
 	return &seal.Live{Listener: greet.Identity, OneTime: ot, Challenge: greet.Challenge}, nil
 }
 
+// defaultGroupAge is the age past which a group's key is not sealed to,
+// unless -group-max-age says otherwise: 30 days, at ten minutes a block
+// (plan rule 4).
+const defaultGroupAge = 4320
+
+// defaultBorgFresh is how long a borg permission's answer is reused by default.
+const defaultBorgFresh = 30 * time.Second
+
+// groupSend is a send's borg groups (-to borg:...), and how their keys
+// are looked up.
+type groupSend struct {
+	refs   []borgRef
+	maxAge uint32
+	cached bool
+	borg   borgFlags
+}
+
 // sendTo sends standard input to addr, or to the file out. With maxAge it
 // spends only postage mined no more than that many blocks below the tip.
-func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines bool, wait time.Duration, maxAge uint32, to keyList, listener *[33]byte, bound bool) (int, error) {
+func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines bool, wait time.Duration, maxAge uint32, to keyList, listener *[33]byte, bound bool, gs groupSend) (int, error) {
 	// A bound stream spends only postage made out to its reader.
 	reader, readerPub := "", (*ec.PublicKey)(nil)
 	if bound {
@@ -255,6 +349,28 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 		return 0, err
 	}
 	defer h.close()
+	// Each group's current key is looked up on its organization's chain
+	// before anything is sent or spent: a key kept from an earlier send
+	// would still seal to members removed since.
+	var groups []seal.Group
+	if len(gs.refs) > 0 {
+		rec, err := home.LoadGroups(g.home)
+		if err != nil {
+			return 0, err
+		}
+		c, err := g.borg(ctx, gs.borg, rec)
+		if err != nil {
+			return 0, err
+		}
+		for _, ref := range gs.refs {
+			sg, err := c.receiving(ctx, ref, gs.maxAge, gs.cached, g.warn)
+			if err != nil {
+				return 0, err
+			}
+			g.say("sealing to %s: epoch %d", ref, sg.Context.Epoch)
+			groups = append(groups, sg)
+		}
+	}
 	// A listener speaks first: its challenge, which every carrier signs,
 	// and its limits, which are met here before anything is spent.
 	var conn *net.TCPConn
@@ -281,12 +397,12 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 		switch {
 		case live != nil:
 			g.say("the far end signed its greeting as %x: the stream is sealed to it with a one-time key (forward secret)", greet.Identity)
-		case len(to) > 0 && greet.Signed:
+		case len(to)+len(groups) > 0 && greet.Signed:
 			g.say("the far end signed its greeting as %x, which is not one of -to: no reader gets a one-time key", greet.Identity)
-		case len(to) > 0:
+		case len(to)+len(groups) > 0:
 			g.say("the far end did not sign its greeting: the stream is sealed to identity keys only (not forward secret)")
 		}
-		if greet.SealedOnly && len(to) == 0 {
+		if greet.SealedOnly && len(to)+len(groups) == 0 {
 			return 0, fmt.Errorf("the far end takes only sealed streams: seal this one to its identity key with -to KEY. Nothing was sent")
 		}
 		if greet.MaxAge > 0 && (maxAge == 0 || greet.MaxAge < maxAge) {
@@ -369,7 +485,7 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 	}
 	sg := h.e.Signer()
 	s := &send.Sender{Wallet: sg, Originator: sg.Originator, State: h.st, Chunk: chunk, Lines: lines, MinHeight: minHeight,
-		Challenge: greet.Challenge, Readers: to, Live: live, Bound: readerPub}
+		Challenge: greet.Challenge, Readers: to, Groups: groups, Live: live, Bound: readerPub}
 	copy(s.Identity[:], sg.IdentityKey().Compressed())
 	start := time.Now()
 	st, err := s.Stream(sctx, g.stdin, w)
@@ -421,7 +537,7 @@ func (g *global) farEnd(line string) int {
 		return exitOK
 	case word == string(recv.RefusedUntrusted):
 		g.banner(red, "THE FAR END REFUSED THIS DATA: IT DOES NOT TRUST THIS SENDER", line,
-			"Give the far end this home's identity key (beefcat status) to pin with -k.")
+			"Give the far end this home's identity key (beefcat status) to pin with -k, or ask for the borg permission it names.")
 		return exitUntrusted
 	case word == string(recv.RefusedSealed):
 		g.banner(red, "THE FAR END REFUSED THIS DATA: IT IS NOT SEALED TO THE FAR END", line,
@@ -708,12 +824,27 @@ func (g *global) reader(ctx context.Context, rf recvFlags) (*reader, error) {
 	if rf.minConf > 1<<31 {
 		return nil, usage("-min-conf %d: too many", rf.minConf)
 	}
-	rd := &reader{g: g, src: hc, opts: recv.Options{Headers: hc, Trusted: rf.keys, MaxAge: uint32(rf.maxAge), MinConf: uint32(rf.minConf), SealedOK: rf.sealedOK, BoundOnly: rf.bound}, save: rf.save} //nolint:gosec // bounded above
+	rd := &reader{g: g, src: hc, opts: recv.Options{Headers: hc, MaxAge: uint32(rf.maxAge), MinConf: uint32(rf.minConf), SealedOK: rf.sealedOK, BoundOnly: rf.bound}, save: rf.save} //nolint:gosec // bounded above
 	if rf.sealedOK && rf.wallet != "" {
 		return nil, usage("-sealed-ok opens nothing: it takes no -wallet")
 	}
+	var bc *borgClient
+	if len(rf.senders.borg) > 0 || len(rf.groups.refs) > 0 {
+		if bc, err = g.borg(ctx, rf.borg, nil); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case len(rf.senders.borg) > 0:
+		rd.opts.Senders = senders{keys: recv.Keys(rf.senders.keys), perms: rf.senders.borg, c: bc, say: g.warn}
+		// A borg answer can change: asked again past -borg-fresh, even
+		// within one stream.
+		rd.opts.SendersFresh, rd.opts.Now = rf.borg.fresh, clock
+	case len(rf.senders.keys) > 0:
+		rd.opts.Senders = recv.Keys(rf.senders.keys)
+	}
 	if !rf.sealedOK {
-		rd.opts.Opener = g.opener(rf.wallet)
+		rd.opts.Opener = g.opener(rf.wallet, bc, rf.groups.refs)
 		rd.opts.Binder = g.binder(rf.wallet)
 		rd.signer = g.greetingSigner(rf.wallet)
 	}

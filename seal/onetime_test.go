@@ -20,7 +20,7 @@ func TestOneTimeWrap(t *testing.T) {
 	ot, _ := ec.NewPrivateKey()
 	stream := [16]byte{9}
 	live := &Live{Listener: listener.id, OneTime: ot.PubKey(), Challenge: [32]byte{7}}
-	k, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{listener.id, other.id}, live, false)
+	k, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{listener.id, other.id}, nil, live, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestOneTimeWrap(t *testing.T) {
 		}
 	}
 	// The listener must be a reader.
-	if _, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{other.id}, live, false); err == nil {
+	if _, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{other.id}, nil, live, false); err == nil {
 		t.Error("a live listener outside the readers was taken")
 	}
 }
@@ -84,7 +84,7 @@ func TestAnonymousWraps(t *testing.T) {
 	ctx := context.Background()
 	sender, reader := person(t), person(t)
 	stream := [16]byte{4}
-	k, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{reader.id}, nil, true)
+	k, err := New(ctx, sender, "test", stream, sender.id, [][33]byte{reader.id}, nil, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

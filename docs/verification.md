@@ -183,6 +183,10 @@ other sender is refused before a byte is written, with exit 4. The key is
 the sender's identity key, which `beefcat init` and `beefcat status`
 print. Get it from the sender over a channel you already trust.
 
+`-k borg:HALL:ORIGIN:PERMISSION` pins whoever holds a permission in a
+borg organization, read from its chain; see
+[usage.md](usage.md#groups-and-permissions-borg).
+
 ## What SPV cannot tell you
 
 1. **When the data was made.** The postage has a block height. The data
