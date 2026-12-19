@@ -41,6 +41,7 @@ import (
 	"io"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -164,6 +165,13 @@ type Options struct {
 	// Senders decides who may send here. Nil takes any sender whose
 	// carriers verify, and Summary.Pinned is false.
 	Senders Senders
+	// SendersFresh, when not zero, is how long Senders' answer for a
+	// stream's sender stands: a carrier checked after it asks again, so a
+	// permission revoked during a long stream (-lines) is refused from
+	// then on. Zero asks once per stream, for a list that cannot change.
+	SendersFresh time.Duration
+	// Now is the clock SendersFresh is measured by; nil is time.Now.
+	Now func() time.Time
 	// Spends, when set, is asked whether each funding output is spent by
 	// another transaction.
 	Spends nodeapi.SpendSource
@@ -346,18 +354,25 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 	var sender, headKey [33]byte
 	bound := map[string]*ec.PublicKey{}
 	// mayVerdict is Options.Senders' answer for the stream's sender, asked
-	// once: every carrier names the same one.
+	// once (every carrier names the same one), and again once it is older
+	// than Options.SendersFresh.
+	now := o.Now
+	if now == nil {
+		now = time.Now
+	}
 	var asked [33]byte
+	var askedAt time.Time
 	var mayAsked, mayVerdict bool
 	may := func(id [33]byte) (bool, error) {
-		if mayAsked && asked == id {
+		t := now()
+		if mayAsked && asked == id && (o.SendersFresh <= 0 || t.Sub(askedAt) < o.SendersFresh) {
 			return mayVerdict, nil
 		}
 		ok, err := o.Senders.May(ctx, id)
 		if err != nil {
 			return false, err
 		}
-		asked, mayAsked, mayVerdict = id, true, ok
+		asked, askedAt, mayAsked, mayVerdict = id, t, true, ok
 		return ok, nil
 	}
 	// A verdict is given only once everything accepted before it is
@@ -714,6 +729,19 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 				}
 				if !fk.IsEqual(c.fundKey) {
 					return refuse(RefusedUnbound, "funding output %s is not postage %x made out to you", c.outpoint, sender)
+				}
+				// The sender inside, asked again as the plain one is.
+				if !first && o.Senders != nil {
+					ok, err := may(sender)
+					if err != nil {
+						if ferr := flush(); ferr != nil {
+							return s, ferr
+						}
+						return s, fmt.Errorf("carrier %d: asking whether %x may send here: %w", n, sender, err)
+					}
+					if !ok {
+						return refuse(RefusedUntrusted, "this data verified, but its sender %x may not send here: not a key you pinned, nor one holding the permission you named", sender)
+					}
 				}
 			}
 		}

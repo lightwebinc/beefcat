@@ -828,6 +828,9 @@ func (g *global) reader(ctx context.Context, rf recvFlags) (*reader, error) {
 	switch {
 	case len(rf.senders.borg) > 0:
 		rd.opts.Senders = senders{keys: recv.Keys(rf.senders.keys), perms: rf.senders.borg, c: bc, say: g.warn}
+		// A borg answer can change: asked again past -borg-fresh, even
+		// within one stream.
+		rd.opts.SendersFresh, rd.opts.Now = rf.borg.fresh, clock
 	case len(rf.senders.keys) > 0:
 		rd.opts.Senders = recv.Keys(rf.senders.keys)
 	}

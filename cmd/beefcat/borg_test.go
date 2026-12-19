@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+
+	"github.com/lightwebinc/bcommon/headers"
 
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/borgtest"
@@ -403,5 +406,76 @@ func TestBorgStaleAllow(t *testing.T) {
 	now = now.Add(10 * time.Minute)
 	if ok, err := may.May(ctx, id); ok || err == nil {
 		t.Fatalf("past -borg-stale: %v %v", ok, err)
+	}
+}
+
+// revokeAfter is a receiver's Senders that, after its first answer,
+// revokes the permission in borg and moves the clock past the freshness:
+// what a long stream sees when its sender loses its permission midway.
+type revokeAfter struct {
+	inner  recv.Senders
+	revoke func()
+	calls  *int
+}
+
+func (r revokeAfter) May(ctx context.Context, id [33]byte) (bool, error) {
+	ok, err := r.inner.May(ctx, id)
+	*r.calls++
+	if *r.calls == 1 {
+		r.revoke()
+	}
+	return ok, err
+}
+
+// A permission revoked during one stream is refused from the first
+// carrier checked after -borg-fresh; what was accepted before stays
+// written.
+func TestBorgRevokedMidStream(t *testing.T) {
+	r := newRig(t, 16)
+	b := newBorgOrg(t, partyOf(t, "sender", r.home))
+	hosts := b.serve(t)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	oldClock := clock
+	clock = func() time.Time { return now }
+	t.Cleanup(func() { clock = oldClock })
+	g := &global{stderr: os.Stderr, quiet: true}
+	c, err := g.borg(context.Background(), borgFlags{hosts: splitSpecs(hosts), fresh: time.Minute}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, _ := parseBorgPermission(b.ref("beefcat/send/ops"))
+	calls := 0
+	o := recv.Options{
+		Senders: revokeAfter{inner: senders{perms: []borgRef{pr}, c: c, say: g.warn}, calls: &calls, revoke: func() {
+			b.o.Step(dev, nil, []borgrec.Entry{b.bind})
+			b.sync()
+			now = now.Add(61 * time.Second)
+		}},
+		SendersFresh: time.Minute, Now: clock, Workers: 1,
+	}
+	hc, err := headers.NewSource(r.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Headers = hc
+	data := random(3000)
+	var out bytes.Buffer
+	_, err = recv.Receive(context.Background(), bytes.NewReader(r.stream(data, "-chunk", "1000")), &out, o)
+	var ref *recv.Refusal
+	if !errors.As(err, &ref) || ref.Code != recv.RefusedUntrusted || ref.Carrier != 1 {
+		t.Fatalf("want REFUSED-UNTRUSTED at carrier 1: %v", err)
+	}
+	if !bytes.Equal(out.Bytes(), data[:1000]) {
+		t.Fatalf("wrote %d bytes, want the first carrier's 1000", out.Len())
+	}
+	// A list of keys asks once, and the freshness asks no more of it.
+	calls = 0
+	keys := recv.Keys{}
+	k, _ := parseKey(r.key)
+	keys = append(keys, k)
+	o = recv.Options{Headers: hc, Senders: revokeAfter{inner: keys, calls: &calls, revoke: func() {}}}
+	out.Reset()
+	if _, err := recv.Receive(context.Background(), bytes.NewReader(r.stream(data, "-chunk", "1000")), &out, o); err != nil || calls != 1 {
+		t.Fatalf("keys: %d calls: %v", calls, err)
 	}
 }
