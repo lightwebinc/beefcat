@@ -37,6 +37,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"slices"
@@ -82,6 +83,19 @@ func GroupAAD(sender [33]byte, stream [16]byte) []byte {
 	b = append(b, GroupDomain...)
 	b = append(b, sender[:]...)
 	return append(b, stream[:]...)
+}
+
+// groupWrap wraps k for group g with the randomness rnd (crypto/rand when
+// nil; fixed only in a vector).
+func groupWrap(rnd io.Reader, g Group, sender [33]byte, stream [16]byte, k [32]byte) ([]byte, error) {
+	wrap, err := groupseal.Seal(rnd, g.Key, g.Context, GroupAAD(sender, stream), k[:])
+	if err != nil {
+		return nil, fmt.Errorf("seal: wrapping for the group: %w", err)
+	}
+	if len(wrap) != wire.WrapLen {
+		return nil, fmt.Errorf("seal: a group wrap of %d bytes, not %d", len(wrap), wire.WrapLen)
+	}
+	return wrap, nil
 }
 
 // FromGroup is the stream key a member's borg client opened from a group
@@ -223,12 +237,9 @@ func New(ctx context.Context, w wallet.Interface, originator string, stream [16]
 		b.Wraps = append(b.Wraps, res.Ciphertext)
 	}
 	for _, g := range groups {
-		wrap, err := groupseal.Seal(nil, g.Key, g.Context, GroupAAD(sender, stream), k[:])
+		wrap, err := groupWrap(nil, g, sender, stream, k)
 		if err != nil {
-			return nil, fmt.Errorf("seal: wrapping for the group: %w", err)
-		}
-		if len(wrap) != wire.WrapLen {
-			return nil, fmt.Errorf("seal: a group wrap of %d bytes, not %d", len(wrap), wire.WrapLen)
+			return nil, err
 		}
 		b.Wraps = append(b.Wraps, wrap)
 	}

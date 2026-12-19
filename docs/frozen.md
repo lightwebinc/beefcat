@@ -135,7 +135,9 @@ people's wraps in the same reader slots; the seal block does not change.
 It names no group or epoch: a member tries the epochs its borg client
 holds. The envelope does not commit to its key, so the opened key is
 held to the seal block's commitment like any other. A bound stream has
-no group wraps.
+no group wraps (`seal/testdata/group-v1.json`: a fixed receiving key,
+context, sender, stream, content key and the randomness the envelope's
+ephemeral key is hedged from, with the wrap they give).
 
 Forward secrecy holds only when the sender knows its listener: it named
 it (`-listener`, or as the one `-to` reader) and checked the signed
