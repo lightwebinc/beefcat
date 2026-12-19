@@ -115,6 +115,11 @@ type global struct {
 // clock is the time borg's answers are dated and aged by. Tests move it.
 var clock = time.Now
 
+// warn prints even with -q: what weakens a guarantee is never quiet.
+func (g *global) warn(format string, args ...any) {
+	_, _ = fmt.Fprintf(g.stderr, "beefcat: "+format+"\n", args...)
+}
+
 func (g *global) say(format string, args ...any) {
 	if !g.quiet {
 		_, _ = fmt.Fprintf(g.stderr, "beefcat: "+format+"\n", args...)

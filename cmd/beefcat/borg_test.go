@@ -340,7 +340,7 @@ func TestBorgSenders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	may := senders{perms: []borgRef{pr}, c: c, say: g.say}
+	may := senders{perms: []borgRef{pr}, c: c, say: g.warn}
 	var id [33]byte
 	k, _ := parseKey(r.key)
 	id = k
@@ -381,13 +381,13 @@ func TestBorgStaleAllow(t *testing.T) {
 	oldClock := clock
 	clock = func() time.Time { return now }
 	t.Cleanup(func() { clock = oldClock })
-	g := &global{quiet: true}
+	g := &global{stderr: os.Stderr, quiet: true}
 	c, err := g.borg(context.Background(), borgFlags{hosts: splitSpecs(hosts), fresh: time.Minute, stale: 10 * time.Minute}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pr, _ := parseBorgPermission(b.ref("beefcat/send/ops"))
-	var may recv.Senders = senders{perms: []borgRef{pr}, c: c, say: g.say}
+	var may recv.Senders = senders{perms: []borgRef{pr}, c: c, say: g.warn}
 	id, _ := parseKey(r.key)
 	ctx := context.Background()
 	if ok, err := may.May(ctx, id); !ok || err != nil {

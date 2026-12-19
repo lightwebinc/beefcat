@@ -354,7 +354,7 @@ func (g *global) sendTo(ctx context.Context, addr, out string, chunk int, lines 
 			return 0, err
 		}
 		for _, ref := range gs.refs {
-			sg, err := c.receiving(ctx, ref, gs.maxAge, gs.cached, g.say)
+			sg, err := c.receiving(ctx, ref, gs.maxAge, gs.cached, g.warn)
 			if err != nil {
 				return 0, err
 			}
@@ -827,7 +827,7 @@ func (g *global) reader(ctx context.Context, rf recvFlags) (*reader, error) {
 	}
 	switch {
 	case len(rf.senders.borg) > 0:
-		rd.opts.Senders = senders{keys: recv.Keys(rf.senders.keys), perms: rf.senders.borg, c: bc, say: g.say}
+		rd.opts.Senders = senders{keys: recv.Keys(rf.senders.keys), perms: rf.senders.borg, c: bc, say: g.warn}
 	case len(rf.senders.keys) > 0:
 		rd.opts.Senders = recv.Keys(rf.senders.keys)
 	}
