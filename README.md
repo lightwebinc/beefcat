@@ -20,19 +20,22 @@ is as strong as that source: see
 [how far the header check goes](docs/verification.md#how-far-the-header-check-goes).
 
 ```console
-receiver$ beefcat -l 9000 -k 03c1873f...9911c982 > received.bin
-sender$   beefcat receiver.example.com 9000 < file.bin
+receiver$ beefcat -l 9000 -k 02fd8ca7...a329c692 -fs-only > received.txt
+sender$   beefcat -to 038188ce...e3ce3acfd0 receiver.example.com 9000 < message.txt
 ```
 
 ```text
-beefcat: VERIFIED 5 carrier(s), 20000000 bytes in 596ms
-  sender      03c1873f...9911c982 (pinned with -k)
-  postage     funding transaction f67988ab...08ef1cce, mined at height 975787
-  headers     woc:main
+beefcat: VERIFIED 1 carrier(s), 98 bytes in 333ms
+  sender      02fd8ca7...a329c692 (pinned with -k)
+  postage     funding transaction e0bbdce9...d92cf791, mined at height 980669
+  headers     arcade:http://127.0.0.1:18090, woc:main (2 must agree)
+  sealed      to 1 reader(s), opened with this connection's one-time key: forward secret, nothing kept opens it again
 ```
 
-That is a real run on mainnet; [docs/walkthrough.md](docs/walkthrough.md)
-has all of it.
+That is a real run on mainnet with beefcat 0.8.0, sealed to the receiver
+with a key made for that one connection: a recording of it opens for no
+one later, the receiver included. [docs/walkthrough.md](docs/walkthrough.md)
+has all of it, every refusal and what it cost.
 
 The data is never mined. Each chunk rides a **carrier**: a signed
 transaction built so that it cannot be mined, spending one output of a

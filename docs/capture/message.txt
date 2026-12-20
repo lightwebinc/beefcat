@@ -1,3 +1,1 @@
-Hello from beefcat.
-These bytes rode one unmineable Bitcoin transaction,
-signed by its sender and proven by SPV before you read them.
+hello from beefcat on mainnet: a signed greeting, a one-time wrap, and nothing left to open later
