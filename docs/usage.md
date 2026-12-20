@@ -585,9 +585,8 @@ satoshi each output holds:
 | 1,023 | 4 GiB | 59,528 bytes | 6,976 satoshis |
 
 The 32-output and 64-output trees were measured on mainnet (the first
-in [walkthrough.md](walkthrough.md), 2026-12-20; the second
-[`f67988ab…08ef1cce`](https://whatsonchain.com/tx/f67988abbbd72aa18cbb5d172be280a1b9e568bf933e2e6f277fe32808ef1cce),
-2026-11-16), the two largest on a local chain at that rate; the one-output tree is that rate applied to its
+in [walkthrough.md](walkthrough.md), December 2026; the second in
+November 2026), the two largest on a local chain at that rate; the one-output tree is that rate applied to its
 size, 25 satoshis of fee.
 Cost is per carrier, not per
 byte: a thousand one-line messages cost as much postage as 4 GiB.

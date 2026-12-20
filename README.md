@@ -20,19 +20,20 @@ is as strong as that source: see
 [how far the header check goes](docs/verification.md#how-far-the-header-check-goes).
 
 ```console
-receiver$ beefcat -l 9000 -k 02fd8ca7...a329c692 -fs-only > received.txt
-sender$   beefcat -to 038188ce...e3ce3acfd0 receiver.example.com 9000 < message.txt
+receiver$ beefcat -l 9000 -k 02cafeca...cafecafe -fs-only > received.txt
+sender$   beefcat -to 03abbaab...baabbaabba receiver.example.com 9000 < message.txt
 ```
 
 ```text
 beefcat: VERIFIED 1 carrier(s), 98 bytes in 333ms
-  sender      02fd8ca7...a329c692 (pinned with -k)
-  postage     funding transaction e0bbdce9...d92cf791, mined at height 980669
+  sender      02cafeca...cafecafe (pinned with -k)
+  postage     funding transaction d1ced1ce...d1ced1ce, mined at height 900669
   headers     arcade:http://127.0.0.1:18090, woc:main (2 must agree)
   sealed      to 1 reader(s), opened with this connection's one-time key: forward secret, nothing kept opens it again
 ```
 
-That is a real run on mainnet with beefcat 0.8.0, sealed to the receiver
+That is a real run on mainnet with beefcat 0.8.0 (its ids replaced with
+example values), sealed to the receiver
 with a key made for that one connection: a recording of it opens for no
 one later, the receiver included. [docs/walkthrough.md](docs/walkthrough.md)
 has all of it, every refusal and what it cost.

@@ -105,7 +105,7 @@ fund address 1Kq3...Vb7 (main)
 ```
 
 Pay the fund address from your own wallet. Postage for 32 carriers
-(128 MiB of data) cost 237 satoshis on 2026-12-20, 64 carriers about
+(128 MiB of data) cost 237 satoshis in December 2026, 64 carriers about
 460; a few thousand satoshis is plenty. Once that payment is mined,
 import it and mint the postage:
 
@@ -168,7 +168,7 @@ that is not forward secret.
 ### Postage made out to one reader
 
 `fund -to KEY -wallet URL` mints a small tree that counts only at that
-reader, paid by the wallet (on 2026-12-20, BSV Desktop asked 229
+reader, paid by the wallet (in December 2026, BSV Desktop asked 229
 satoshis for four carriers). `-bound` sends on it, and hides the sender
 from everyone but the reader:
 
