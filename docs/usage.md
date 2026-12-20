@@ -579,12 +579,15 @@ satoshi each output holds:
 | Outputs | Data at 4 MiB a carrier | Transaction | Cost |
 | --- | --- | --- | --- |
 | 1 | 4 MiB | 249 bytes | 26 satoshis |
+| 32 | 128 MiB | 2,047 bytes | 237 satoshis |
 | 64 | 256 MiB | 3,904 bytes | 455 satoshis |
 | 256 | 1 GiB | 15,042 bytes | 1,761 satoshis |
 | 1,023 | 4 GiB | 59,528 bytes | 6,976 satoshis |
 
-The larger trees were measured on a local chain at that rate; the
-one-output tree is that rate applied to its size, 25 satoshis of fee.
+The 32-output and 64-output trees were measured on mainnet (the first
+in [walkthrough.md](walkthrough.md), December 2026; the second in
+November 2026), the two largest on a local chain at that rate; the one-output tree is that rate applied to its
+size, 25 satoshis of fee.
 Cost is per carrier, not per
 byte: a thousand one-line messages cost as much postage as 4 GiB.
 
