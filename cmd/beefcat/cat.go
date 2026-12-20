@@ -850,7 +850,7 @@ func (g *global) reader(ctx context.Context, rf recvFlags) (*reader, error) {
 		// same file byte for byte.
 		l, err := postage.OpenLog(rf.seen)
 		if errors.Is(err, postage.ErrLogLocked) {
-			return nil, fmt.Errorf("-seen %s: the seen-output file is in use by another beefcat command", rf.seen)
+			return nil, fmt.Errorf("-seen %s: the seen-output file is in use by another beefcat command (%w)", rf.seen, err)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("-seen %s: %w", rf.seen, err)

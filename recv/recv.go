@@ -141,7 +141,9 @@ type Outpoint = [36]byte
 type Seen interface {
 	// Lookup reports the carrier recorded on an output, if any.
 	Lookup(o Outpoint) (carrier [32]byte, ok bool)
-	// Add records a carrier accepted on an output mined at height.
+	// Add records a carrier accepted on an output mined at height. It
+	// refuses a height below Floor at the moment of the record, as
+	// postage.Log does, so a prune during a check admits nothing.
 	Add(o Outpoint, carrier [32]byte, height uint32) error
 	// Sync makes every record added so far durable.
 	Sync() error
