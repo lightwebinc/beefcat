@@ -136,7 +136,7 @@ func openOneTime(ot *ec.PrivateKey, h wire.Header, b wire.SealBlock, key **seal.
 type Outpoint = [36]byte
 
 // Seen is a reader's record of the funding outputs it has accepted
-// carriers on, kept across streams (internal/seen keeps one in a file).
+// carriers on, kept across streams (bcommon postage.Log keeps one in a file).
 // Receive calls it from one goroutine.
 type Seen interface {
 	// Lookup reports the carrier recorded on an output, if any.

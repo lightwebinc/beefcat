@@ -34,11 +34,11 @@ import (
 	"github.com/lightwebinc/bcommon/guard"
 	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/mint"
+	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/testchain"
 
 	"github.com/lightwebinc/beefcat/internal/home"
 	"github.com/lightwebinc/beefcat/internal/peerpay"
-	"github.com/lightwebinc/beefcat/internal/seen"
 	"github.com/lightwebinc/beefcat/send"
 	"github.com/lightwebinc/beefcat/wire"
 )
@@ -1173,7 +1173,7 @@ func TestReplay(t *testing.T) {
 	}
 
 	// A record another command holds is not shared.
-	l, err := seen.Open(seenFile)
+	l, err := postage.OpenLog(seenFile)
 	if err != nil {
 		t.Fatal(err)
 	}

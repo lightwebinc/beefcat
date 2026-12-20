@@ -20,11 +20,11 @@ import (
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
+	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/termsafe"
 	"github.com/lightwebinc/bcommon/verify"
 
 	"github.com/lightwebinc/beefcat/internal/home"
-	"github.com/lightwebinc/beefcat/internal/seen"
 	"github.com/lightwebinc/beefcat/recv"
 	"github.com/lightwebinc/beefcat/seal"
 	"github.com/lightwebinc/beefcat/send"
@@ -782,23 +782,13 @@ type reader struct {
 	src  *sources
 	opts recv.Options
 	save string
-	seen *seen.Log
+	seen *postage.Log
 	// wrote is set once a run has written data to standard output.
 	wrote bool
 	// signer, when set, signs a listener's greetings: the reader's
 	// identity, so a sender can seal to this connection's one-time key.
 	signer func(ctx context.Context) (wallet.Interface, error)
 }
-
-// seenLog is a seen-output file as a reader's record.
-type seenLog struct{ l *seen.Log }
-
-func (s seenLog) Lookup(o recv.Outpoint) ([32]byte, bool) { return s.l.Lookup(o) }
-func (s seenLog) Add(o recv.Outpoint, carrier [32]byte, height uint32) error {
-	return s.l.Add(o, carrier, height)
-}
-func (s seenLog) Sync() error   { return s.l.Sync() }
-func (s seenLog) Floor() uint32 { return s.l.Floor() }
 
 // close releases the reader's record of outputs seen.
 func (rd *reader) close() {
@@ -856,11 +846,16 @@ func (g *global) reader(ctx context.Context, rf recvFlags) (*reader, error) {
 		rd.opts.Spends = chain
 	}
 	if rf.seen != "" {
-		l, err := seen.Open(rf.seen)
+		// The seen-output file is bcommon's record of stamps used, the
+		// same file byte for byte.
+		l, err := postage.OpenLog(rf.seen)
+		if errors.Is(err, postage.ErrLogLocked) {
+			return nil, fmt.Errorf("-seen %s: the seen-output file is in use by another beefcat command", rf.seen)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("-seen %s: %w", rf.seen, err)
 		}
-		rd.seen, rd.opts.Seen = l, seenLog{l}
+		rd.seen, rd.opts.Seen = l, l
 		// An output older than the limit is refused for its age, so its
 		// record is no longer needed. A tip that cannot be had leaves the
 		// file as it is. This tip is only for clearing the file: a stream
