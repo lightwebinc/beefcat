@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 
@@ -236,11 +237,20 @@ func TestBoundTreeAdoptedAfterCrash(t *testing.T) {
 	_, gk := r.readerHome()
 	w := r.wallet()
 	r.chain.SetHold(true)
+	defer func(d time.Duration) { progressEvery = d }(progressEvery)
+	progressEvery = 300 * time.Millisecond
 	code, _, e := cat(t, nil, "fund", "-home", r.home, "-n", "3", "-to", gk, "-wallet", "json+http://127.0.0.1:3321", "-wait", "1s")
-	if code == 0 || !strings.Contains(e, "run `beefcat fund` again once it is mined") {
-		t.Fatalf("fund -to under a held chain: %d\n%s", code, e)
-	}
 	paid := w.coin.TxID().String()
+	for _, want := range []string{
+		"waiting for the block that mines funding tree " + paid,
+		"still waiting for funding tree " + paid + " to be mined",
+		"was not mined within 1s",
+		"run `beefcat fund` again to wait for it once more",
+	} {
+		if code == 0 || !strings.Contains(e, want) {
+			t.Fatalf("fund -to under a held chain: %d, no %q\n%s", code, want, e)
+		}
+	}
 	st, err := os.ReadFile(filepath.Join(r.home, "state.json"))
 	if err != nil || !bytes.Contains(st, []byte(`"rawHex"`)) || !bytes.Contains(st, []byte(paid)) {
 		t.Fatalf("the broadcast tree was not kept: %v", err)

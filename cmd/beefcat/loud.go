@@ -44,7 +44,7 @@ func headline(c verify.Code) string {
 	case recv.RefusedSealed:
 		return "SEALED, AND NOT TO YOU"
 	case recv.RefusedNotForwardSecret:
-		return "NOT FORWARD SECRET: A RECORDING OF IT COULD BE OPENED LATER"
+		return "NOT SEALED FOR THIS CONNECTION ONLY: A RECORDING OF IT COULD BE OPENED LATER"
 	case recv.RefusedUnbound:
 		return "NOT BOUND TO YOU: ITS SENDER OR POSTAGE IS NOT MADE OUT TO YOU"
 	}

@@ -220,18 +220,20 @@ beefcat: the far end signed its greeting as 03abbaabbaabbaabbaabbaabbaabbaabbaab
 beefcat: sent 1 carrier(s), 98 bytes of data (3030 on the wire) in 16ms; stream a11aa11aa11aa11aa11aa11aa11aa11a; postage left for 29 carrier(s)
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-!!  THE FAR END REFUSED THIS DATA: NOT FORWARD SECRET: A RECORDING OF IT
-!!  COULD BE OPENED LATER
-!!  beefcat REFUSED-NOT-FS carrier=0 this stream has no one-time wrap for
-!!  this connection, and you take only forward secret streams (-fs-only):
-!!  its sender sealed it to your identity key, which would open a
-!!  recording of it later
+!!  THE FAR END REFUSED THIS DATA: NOT SEALED FOR THIS CONNECTION ONLY: A
+!!  RECORDING OF IT COULD BE OPENED LATER
+!!  beefcat REFUSED-NOT-FS carrier=0 the sender did not seal this stream
+!!  with the one-time key this connection offered, only with long-term
+!!  identity keys (yours or another reader's), so anyone who records it
+!!  and later gets such a key could open it. This listener takes only
+!!  streams that a recording cannot open later (-fs-only). The sender can
+!!  send again naming this listener (-listener KEY, or this listener as
+!!  its only -to reader); a relay between you and the sender also causes
+!!  this
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 ```
 
-Exit 3 at both ends. (The reason's last clause names the usual case, a
-stream sealed to the listener's identity key; here it was sealed to
-another reader, and refused all the same.)
+Exit 3 at both ends.
 
 ## 7. Cut short, or checked against another chain
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
@@ -105,11 +106,61 @@ func (e *engine) walletTree(ctx context.Context, count int) (*transaction.Transa
 	if err := e.h.st.Save(); err != nil {
 		return nil, nil, 0, err
 	}
-	mp, height, err := e.payer.Await(ctx, "funding tree", tx)
+	mp, height, err := e.awaitTree(ctx, tx)
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("%w; the wallet broadcast funding tree %s, run `beefcat fund` again once it is mined", err, txid)
+		return nil, nil, 0, fmt.Errorf("%w; the wallet broadcast funding tree %s and this home keeps it: run `beefcat fund` again to wait for it once more", err, txid)
 	}
 	return tx, mp, height, nil
+}
+
+// progressEvery is how often awaitTree says it is still waiting.
+var progressEvery = time.Minute
+
+// awaitTree waits for the block that mines tx, a funding tree a wallet
+// broadcast, and says so while it waits: the txid, how long it has waited
+// and how many blocks have passed since the wait began. A wait that ends
+// without the block says what that means.
+func (e *engine) awaitTree(ctx context.Context, tx *transaction.Transaction) (*transaction.MerklePath, uint32, error) {
+	txid := tx.TxID().String()
+	limit := e.payer.Timeout
+	if limit <= 0 {
+		limit = producer.DefaultTimeout
+	}
+	start := time.Now()
+	from, ferr := e.hc.CurrentHeight(ctx)
+	e.g.say("waiting for the block that mines funding tree %s (the wallet broadcast it; giving up after %s, set by -wait)", txid, limit)
+	blocks := func() string {
+		if ferr != nil {
+			return "blocks passed unknown"
+		}
+		tip, err := e.hc.CurrentHeight(ctx)
+		if err != nil || tip < from {
+			return "blocks passed unknown"
+		}
+		return fmt.Sprintf("%d block(s) passed, tip %d", tip-from, tip)
+	}
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		t := time.NewTicker(progressEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				e.g.say("still waiting for funding tree %s to be mined: %s waited, %s", txid, time.Since(start).Round(time.Second), blocks())
+			}
+		}
+	}()
+	mp, height, err := e.payer.Await(ctx, "funding tree", tx)
+	close(done)
+	<-stopped
+	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return nil, 0, fmt.Errorf("funding tree %s was not mined within %s (%s): it may still be mined later, or the network may have dropped it; look it up by its txid", txid, limit, blocks())
+	}
+	return mp, height, err
 }
 
 // checkBoundTree refuses a tree the wallet built other than it was asked:
@@ -207,8 +258,8 @@ func (e *engine) adoptBound(ctx context.Context) error {
 		if count == 0 {
 			return fmt.Errorf("funding tree %s: no sweep reserve under its key", txid)
 		}
-		e.g.say("funding tree %s, made out to %s, was broadcast by an earlier run; waiting for its block", txid, b.Reader)
-		mp, height, err := e.payer.Await(ctx, "funding tree", tx)
+		e.g.say("funding tree %s, made out to %s, was broadcast by an earlier run", txid, b.Reader)
+		mp, height, err := e.awaitTree(ctx, tx)
 		if err != nil {
 			e.g.say("funding tree %s is not mined yet (%v); run `beefcat fund` again later", txid, err)
 			if ctx.Err() != nil {
