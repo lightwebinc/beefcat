@@ -97,6 +97,7 @@ verifies, so pin the key you expect with `-k`.
 | What is checked, in what order, and what SPV cannot tell you | [docs/verification.md](docs/verification.md) |
 | The formats that never change | [docs/frozen.md](docs/frozen.md) |
 | Why it is built this way | [docs/design.md](docs/design.md) |
+| What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 
 ## Install
 

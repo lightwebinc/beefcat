@@ -87,22 +87,46 @@ func (r *rig) postageLeft(h string) string {
 
 // A caller that fails ends nothing: a port scanner, garbage, a stream that
 // does not verify. The listener exits on the first stream that verifies.
+// Callers that sent no beefcat stream (garbage, or nothing) are only
+// counted, unless -v.
 func TestListenerOutlastsBadCallers(t *testing.T) {
-	r := newRig(t, 2)
-	p := freePort(t)
-	done := listenRx(t, r, p, "-k", r.key)
-	if v := rawSend(t, p, []byte("GET / HTTP/1.1\r\n\r\n")); !strings.HasPrefix(v, "beefcat REFUSED-DECODE") {
-		t.Fatalf("garbage: %q", v)
+	for _, verbose := range []bool{false, true} {
+		r := newRig(t, 2)
+		p := freePort(t)
+		flags := []string{"-k", r.key}
+		if verbose {
+			flags = append(flags, "-v")
+		}
+		done := listenRx(t, r, p, flags...)
+		for range 2 {
+			if v := rawSend(t, p, []byte("GET / HTTP/1.1\r\n\r\n")); !strings.HasPrefix(v, "beefcat REFUSED-DECODE") {
+				t.Fatalf("garbage: %q", v)
+			}
+		}
+		c, _ := raw(t, p)
+		_ = c.Close()
+		data := random(5000)
+		if code, e := dial(t, data, "-home", r.home, "127.0.0.1", p); code != 0 {
+			t.Fatalf("send: %d\n%s", code, e)
+		}
+		code, out, e := done()
+		if code != 0 || !bytes.Equal(out, data) {
+			t.Fatalf("exit %d, %d bytes\n%s", code, len(out), e)
+		}
+		shown, counted := strings.Count(e, "REFUSED-DECODE carrier="), strings.Count(e, "sent no beefcat stream")
+		ended, from := strings.Count(e, "that caller ended nothing"), strings.Count(e, "connection from")
+		if verbose && (shown != 3 || counted != 0 || ended != 3 || from != 4) ||
+			!verbose && (shown != 0 || counted != 1 || ended != 0 || from != 0 || !strings.Contains(e, "1 caller(s) so far") || !strings.Contains(e, "that stream came from")) {
+			t.Fatalf("verbose %v: %d shown, %d counted, %d ended, %d from\n%s", verbose, shown, counted, ended, from, e)
+		}
 	}
-	c, _ := raw(t, p)
-	_ = c.Close()
-	data := random(5000)
-	if code, e := dial(t, data, "-home", r.home, "127.0.0.1", p); code != 0 {
-		t.Fatalf("send: %d\n%s", code, e)
-	}
-	code, out, e := done()
-	if code != 0 || !bytes.Equal(out, data) || strings.Count(e, "that caller ended nothing") != 2 {
-		t.Fatalf("exit %d, %d bytes\n%s", code, len(out), e)
+}
+
+func TestIsPowerOf10(t *testing.T) {
+	for n, want := range map[uint64]bool{0: false, 1: true, 2: false, 10: true, 11: false, 100: true, 1000: true, 1010: false} {
+		if isPowerOf10(n) != want {
+			t.Errorf("%d: %v", n, !want)
+		}
 	}
 }
 

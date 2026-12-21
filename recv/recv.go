@@ -526,7 +526,7 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 				return refuse(RefusedSealed, "this stream is not sealed, and you take only sealed streams")
 			}
 			if o.ForwardSecretOnly && !h.Sealed {
-				return refuse(RefusedNotForwardSecret, "this stream is not sealed, and you take only forward secret streams (-fs-only)")
+				return refuse(RefusedNotForwardSecret, "this stream is not sealed at all: anyone who records it can read it. This listener takes only streams that a recording cannot open later (-fs-only)")
 			}
 		}
 		if c.funding != nil {
@@ -625,7 +625,7 @@ func Receive(ctx context.Context, r io.Reader, w io.Writer, o Options) (Summary,
 				s.Readers, ct = len(b.Wraps), rest
 				switch {
 				case o.ForwardSecretOnly && (o.OneTime == nil || !b.HasOneTime || !openOneTime(o.OneTime, h, b, &key)):
-					return refuse(RefusedNotForwardSecret, "this stream has no one-time wrap for this connection, and you take only forward secret streams (-fs-only): its sender sealed it to your identity key, which would open a recording of it later")
+					return refuse(RefusedNotForwardSecret, "the sender did not seal this stream with the one-time key this connection offered, only with long-term identity keys (yours or another reader's), so anyone who records it and later gets such a key could open it. This listener takes only streams that a recording cannot open later (-fs-only). The sender can send again naming this listener (-listener KEY, or this listener as its only -to reader); a relay between you and the sender also causes this")
 				case o.ForwardSecretOnly:
 					s.Opened, s.OneTime = true, true
 				case o.SealedOK:

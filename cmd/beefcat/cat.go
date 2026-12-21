@@ -192,6 +192,7 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 	once := fs.Bool("once", false, "receive: take one connection and exit with its verdict, whatever it is")
 	recorded := fs.Bool("recorded", false, "receive: also take a stream made ahead of time (beefcat -o), which answers no challenge")
 	sealedOnly := fs.Bool("sealed", false, "receive: take only sealed streams, and tell senders so")
+	showAll := fs.Bool("v", false, "receive: with -l, show every caller, also those that sent no beefcat stream at all (REFUSED-DECODE), which are otherwise only counted")
 	fsOnly := fs.Bool("fs-only", false, "receive: take only forward secret streams, sealed with a one-time wrap for this connection; implies -sealed")
 	var listener keyList
 	to := keysOrBorg{parse: parseBorgGroup}
@@ -225,10 +226,10 @@ func cmdCat(ctx context.Context, g *global, args []string) (int, error) {
 		if *fsOnly && (*recorded || rf.sealedOK) {
 			return 0, usage("-fs-only takes no -recorded or -sealed-ok: a recorded stream has no one-time wrap, and -sealed-ok opens nothing")
 		}
-		return g.listen(ctx, *listen, rf, *wait, listenOpts{once: *once, recorded: *recorded, sealedOnly: *sealedOnly || *fsOnly, fsOnly: *fsOnly})
+		return g.listen(ctx, *listen, rf, *wait, listenOpts{once: *once, verbose: *showAll, recorded: *recorded, sealedOnly: *sealedOnly || *fsOnly, fsOnly: *fsOnly})
 	}
-	if *once || *recorded || *sealedOnly || *fsOnly {
-		return 0, usage("-once, -recorded, -sealed and -fs-only are for listening (-l)")
+	if *once || *showAll || *recorded || *sealedOnly || *fsOnly {
+		return 0, usage("-once, -v, -recorded, -sealed and -fs-only are for listening (-l)")
 	}
 	if *groupCached {
 		// The home keeps a group's key under its id: a name could have
@@ -578,6 +579,9 @@ func (f flushWriter) Write(p []byte) (int, error) {
 // listenOpts are a listener's own flags.
 type listenOpts struct {
 	once, recorded, sealedOnly, fsOnly bool
+	// verbose shows every caller; without it a caller that sent no
+	// beefcat stream is only counted (see reader.hideNoise).
+	verbose bool
 }
 
 // listen takes connections until one stream verifies, and answers each
@@ -622,6 +626,12 @@ func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle tim
 		seal.Zero(ot)
 	}
 	g.say("listening on %s; proofs are checked against %s", ln.Addr(), rd.src)
+	// A port open to the Internet is probed by scanners, which send data
+	// that is not a beefcat stream at all. Each such caller is answered as
+	// any other, but without -v it is only counted: a line is printed at
+	// the 1st, 10th, 100th ... of them, not one banner each.
+	rd.hideNoise = !lo.verbose && !lo.once
+	var noise uint64
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -631,10 +641,18 @@ func (g *global) listen(ctx context.Context, addr string, rf recvFlags, idle tim
 			return 0, err
 		}
 		code, wrote := g.serve(ctx, conn, rd, idle)
+		if rd.noise {
+			noise++
+			if isPowerOf10(noise) {
+				g.say("%d caller(s) so far sent no beefcat stream (%s) and were turned away; -v shows each", noise, verify.RefusedDecode)
+			}
+		}
 		if code == exitOK || lo.once || wrote {
 			return code, nil
 		}
-		g.say("still listening on %s: that caller ended nothing", ln.Addr())
+		if !rd.noise {
+			g.say("still listening on %s: that caller ended nothing", ln.Addr())
+		}
 	}
 }
 
@@ -644,7 +662,9 @@ func (g *global) serve(ctx context.Context, conn net.Conn, rd *reader, idle time
 	defer func() { _ = conn.Close() }()
 	stopConn := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopConn()
-	g.say("connection from %s", conn.RemoteAddr())
+	if !rd.hideNoise {
+		g.say("connection from %s", conn.RemoteAddr())
+	}
 	greet := wire.Greeting{SealedOnly: rd.opts.SealedOnly, MaxAge: rd.opts.MaxAge}
 	if _, err := rand.Read(greet.Challenge[:]); err != nil {
 		g.say("%v", err)
@@ -676,6 +696,9 @@ func (g *global) serve(ctx context.Context, conn net.Conn, rd *reader, idle time
 		return exitError, false
 	}
 	code, verdict := rd.run(ctx, idleReader{conn, idle})
+	if rd.hideNoise && !rd.noise {
+		g.say("that stream came from %s", conn.RemoteAddr())
+	}
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	_, _ = io.WriteString(conn, "beefcat "+verdict+"\n")
 	// Closing with unread bytes resets the connection, and a reset can
@@ -785,6 +808,10 @@ type reader struct {
 	seen *postage.Log
 	// wrote is set once a run has written data to standard output.
 	wrote bool
+	// hideNoise makes run say nothing of a stream refused REFUSED-DECODE
+	// before any of it verified (a caller that sent no beefcat stream at
+	// all); run sets noise when it did so.
+	hideNoise, noise bool
 	// signer, when set, signs a listener's greetings: the reader's
 	// identity, so a sender can seal to this connection's one-time key.
 	signer func(ctx context.Context) (wallet.Interface, error)
@@ -922,6 +949,11 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 		left = fmt.Sprintf("%d bytes of the %d carrier(s) verified before it are already on standard output. THE OUTPUT IS INCOMPLETE: do not use it as the whole.", s.Bytes, s.Carriers)
 	}
 	var ref *recv.Refusal
+	rd.noise = false
+	if errors.As(err, &ref) && rd.hideNoise && ref.Code == verify.RefusedDecode && s.Carriers == 0 && s.Bytes == 0 {
+		rd.noise = true
+		return exitRefused, fmt.Sprintf("%s carrier=%d %s", ref.Code, ref.Carrier, ref.Reason)
+	}
 	switch {
 	case errors.As(err, &ref):
 		lines := []string{
@@ -1007,4 +1039,12 @@ func (rd *reader) run(ctx context.Context, in io.Reader) (int, string) {
 		replay = "checked"
 	}
 	return exitOK, fmt.Sprintf("%s carriers=%d bytes=%d age=%s replay=%s", verify.Verified, s.Carriers, s.Bytes, age, replay)
+}
+
+// isPowerOf10 reports whether n is 1, 10, 100 and so on.
+func isPowerOf10(n uint64) bool {
+	for n >= 10 && n%10 == 0 {
+		n /= 10
+	}
+	return n == 1
 }

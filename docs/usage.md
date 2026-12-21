@@ -127,6 +127,7 @@ been spent.
 | --- | --- | --- |
 | `-l [ADDR:]PORT` | | listen until one stream verifies, then exit |
 | `-once` | off | with `-l`, take one connection and exit with its verdict, whatever it is |
+| `-v` | off | with `-l`, show every caller, also those that sent no beefcat stream at all (`REFUSED-DECODE`), which are otherwise only counted |
 | `-recorded` | off | with `-l`, also take a stream made ahead of time (`-o`), which answers no challenge |
 | `-sealed` | off | with `-l`, take only sealed streams, and say so in the greeting |
 | `-fs-only` | off | with `-l`, take only forward secret streams: sealed, with a one-time wrap for this connection (`REFUSED-NOT-FS` otherwise). It refuses the downgrade a relay can make when a sender with two or more `-to` readers names no `-listener`. Implies `-sealed`; not with `-recorded` or `-sealed-ok` |
@@ -167,6 +168,14 @@ verdict and goes on listening until a stream verifies, so a port scanner
 or a bad stream ends nothing. It also stops once it has written any data,
 even from a stream that was then refused, so standard output never holds
 two streams. `-once` takes the first connection, whatever it brings.
+
+A port open to the Internet is probed by scanners, which send something
+that is not a beefcat stream, or nothing. Each is answered
+`REFUSED-DECODE` as before, but the listener prints nothing for it: it
+counts them and says so at the 1st, 10th, 100th and so on ("3 caller(s)
+so far sent no beefcat stream"). A caller whose stream verified in part,
+or was refused for any other reason, is shown in full, with the address
+it came from. `-v` shows every caller, and `-once` always shows its one.
 
 A listener takes only live streams unless given `-recorded`: a stream
 recorded on its way to one listener and sent again, to it or another,
@@ -328,6 +337,11 @@ contact waits a block for its tree. `status` shows which reader each tree
 is made out to. A run that stops after the wallet broadcast a tree and
 before its block leaves the tree in the home's record: the next `fund`
 adopts it by its txid once it is mined, and the wallet pays nothing twice.
+While it waits for a tree's block, `fund` says what it waits for (the
+tree's txid) and, every minute, how long it has waited and how many blocks
+have passed. A tree not mined within `-wait` ends the run with that said:
+it may still be mined, or the network may have dropped it; the next `fund`
+waits for it again.
 The wallet's coins that paid for a tree can still be
 followed on the chain, and the streams that draw on one tree can be tied
 to each other by it, though not to you.
