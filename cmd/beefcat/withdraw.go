@@ -81,8 +81,11 @@ type notice struct {
 	// Refused is why the network refused the payment, once beefcat has
 	// found it refused: it never mines, and its notice is not delivered
 	// again.
-	Refused string    `json:"refused,omitempty"`
-	At      time.Time `json:"at"`
+	Refused string `json:"refused,omitempty"`
+	// Unconfirmed is set when the payment's submit gave an error: it may
+	// or may not be on the network.
+	Unconfirmed bool      `json:"unconfirmed,omitempty"`
+	At          time.Time `json:"at"`
 }
 
 // deliver puts a payment in its recipient's inbox; tests replace it.
@@ -153,6 +156,9 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 				fmt.Sprintf("Payment %s: %s", n.Txid, n.Refused),
 				"It will never be mined, so its notice names a payment that is void, and nothing was sent to "+n.MessageBox+". The notice stays in "+path+".")
 			return errors.New("withdraw: the network refused that payment; its notice is not delivered")
+		}
+		if n.Unconfirmed {
+			g.say("payment %s was not confirmed sent when it was made: deliver it only once it is mined, or the recipient may be handed a payment that never arrives", n.Txid)
 		}
 		if *walletURL != "" && *box != "" {
 			return usage("-redeliver goes to one place: -wallet or -messagebox, not both")
@@ -311,9 +317,17 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 	}
 	g.say("payment %s: %d sat to %s, broadcasting via %s (%d bytes)", n.Txid, n.Satoshis, to, e.payer.Settler.Name(), tx.Size())
 	if err := e.payer.Settler.Submit(ctx, tx); err != nil {
+		// A submit error does not say the network refused the payment: it
+		// may be a timeout on a payment that still mines. The coin goes
+		// back to the pool (a pool drops a coin it later finds spent), and
+		// the notice is kept, so a payment that mines can still be handed
+		// over.
 		e.payer.GiveBack()
-		_ = os.Remove(path)
-		return fmt.Errorf("withdraw: the network did not take the payment, and nothing was spent: %w", err)
+		n.Unconfirmed = true
+		if _, werr := g.writeNotice(n); werr != nil {
+			err = errors.Join(err, fmt.Errorf("the notice %s does not record it: %w", path, werr))
+		}
+		return fmt.Errorf("withdraw: payment %s was not confirmed sent (%w). It may still be mined: if it is, deliver it with beefcat withdraw -redeliver %s; if it is not, nothing was spent. Its notice stays in %s", n.Txid, err, n.Txid, path)
 	}
 	_, _ = fmt.Fprintf(g.stdout, "paid %d sat to %s\n  txid   %s\n  notice %s\n", n.Satoshis, to, n.Txid, path)
 	var derr error

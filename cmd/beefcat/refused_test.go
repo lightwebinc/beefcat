@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -501,5 +503,25 @@ func TestWithdrawRefusedKeepsTheDeliveryError(t *testing.T) {
 	}
 	if !strings.Contains(e, "withdraw: the notice was not delivered") || !strings.Contains(e, "the network refused the payment") {
 		t.Fatalf("the error drops the delivery failure or the refusal:\n%s", e)
+	}
+}
+
+// A payment whose submit gives an error is not known refused: its notice
+// stays, marked unconfirmed, so a payment that mines after all can still
+// be delivered (R217).
+func TestWithdrawSubmitErrorKeepsNotice(t *testing.T) {
+	r := newRig(t, 1)
+	r.chain.Refuse = func(*transaction.Transaction) string { return "no answer" }
+	code, o, e := cat(t, nil, "withdraw", "-home", r.home, "-sats", "5000", "-yes", address(t))
+	if code == 0 || !strings.Contains(e, "was not confirmed sent") || !strings.Contains(e, "-redeliver") {
+		t.Fatalf("exit %d\n%s%s", code, o, e)
+	}
+	matches, _ := filepath.Glob(filepath.Join(r.home, "payments", "*.json"))
+	if len(matches) != 1 {
+		t.Fatalf("notices: %v", matches)
+	}
+	b, err := os.ReadFile(matches[0])
+	if err != nil || !strings.Contains(string(b), `"unconfirmed": true`) {
+		t.Fatalf("notice not marked: %s %v", b, err)
 	}
 }
