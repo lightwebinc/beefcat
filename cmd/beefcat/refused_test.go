@@ -666,9 +666,9 @@ func outpointOf(in *transaction.TransactionInput) string {
 }
 
 // A payment whose broadcast gave an error and that the network never took
-// is sent again by a later run once it is stuckBlocks unmined: refused, its
-// coin is back in the pool, its held change is out, and its notice is
-// marked refused.
+// is sent again, once, by a later run once it is stuckBlocks unmined. A
+// refusal naming no spender gives nothing back: it waits, with a warning,
+// and its coin stays out of the pool.
 func TestWithdrawNeverTakenIsSentAgain(t *testing.T) {
 	r := newRig(t, 1)
 	var sent atomic.Pointer[transaction.Transaction]
@@ -695,19 +695,67 @@ func TestWithdrawNeverTakenIsSentAgain(t *testing.T) {
 	if _, err := r.chain.Generate(stuckBlocks, "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"); err != nil {
 		t.Fatal(err)
 	}
-	code, o, e = cat(t, nil, "fund", "-home", r.home, "-q", "-n", "0")
-	if code != 0 {
-		t.Fatalf("fund: %d\n%s%s", code, o, e)
+	stuck(t, r, txid, op)
+}
+
+// stuck asserts a run past stuckBlocks sends payment txid again, warns, and
+// leaves it waiting with its coin op out of the pool; and that a later run
+// does not send it again.
+func stuck(t *testing.T, r *rig, txid, op string) {
+	t.Helper()
+	for run := 0; run < 2; run++ {
+		code, o, e := cat(t, nil, "fund", "-home", r.home, "-n", "0")
+		if code != 0 || strings.Contains(e, "REFUSED") || !strings.Contains(e, "WARNING: payment "+txid) || !strings.Contains(e, "fund -n 0 -txid") {
+			t.Fatalf("run %d: %d\n%s%s", run, code, o, e)
+		}
+		if again := strings.Contains(e, "sent again"); again != (run == 0) {
+			t.Fatalf("run %d: sent again %v\n%s", run, again, e)
+		}
+		if coin, change := inPool(t, r.home, op, txid); coin || !change {
+			t.Fatalf("run %d: coin in pool %v, change held %v", run, coin, change)
+		}
+		if n := noticeOf(t, r.home, txid); !n.Unconfirmed || !n.Resent || n.Refused != "" {
+			t.Fatalf("run %d: notice %+v", run, n)
+		}
 	}
-	e = loud(t, e, "THE NETWORK REFUSED THE PAYMENT")
-	if !strings.Contains(e, "back in the pool") {
-		t.Fatalf("the banner does not say the coin is back:\n%s", e)
+}
+
+// knownSettler answers its first submit with a timeout and every later one
+// with "already in mempool", sending nothing.
+type knownSettler struct {
+	calls atomic.Int32
+	sent  atomic.Pointer[transaction.Transaction]
+}
+
+func (s *knownSettler) Submit(_ context.Context, tx *transaction.Transaction) error {
+	if s.calls.Add(1) == 1 {
+		s.sent.Store(tx)
+		return context.DeadlineExceeded
 	}
-	if coin, change := inPool(t, r.home, op, txid); !coin || change {
-		t.Fatalf("after the resend: coin in pool %v, change held %v", coin, change)
+	return fmt.Errorf("arcade refused %s: txn-already-known (already in mempool)", tx.TxID())
+}
+
+func (s *knownSettler) Name() string { return "known" }
+
+// A resend answered "already in mempool" leaves the payment waiting: its
+// coin is not given back.
+func TestWithdrawResendAlreadyKnownWaits(t *testing.T) {
+	r := newRig(t, 1)
+	s := &knownSettler{}
+	old := wrapSettler
+	wrapSettler = func(publish.Settler) publish.Settler { return s }
+	defer func() { wrapSettler = old }()
+	code, o, e := cat(t, nil, "withdraw", "-home", r.home, "-sats", "5000", "-wait", "100ms", "-yes", address(t))
+	if code == 0 || !strings.Contains(e, "was sent but is unconfirmed") {
+		t.Fatalf("exit %d\n%s%s", code, o, e)
 	}
-	if n := noticeOf(t, r.home, txid); n.Refused == "" {
-		t.Fatalf("the notice is not marked refused: %+v", n)
+	tx := s.sent.Load()
+	if _, err := r.chain.Generate(stuckBlocks, "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"); err != nil {
+		t.Fatal(err)
+	}
+	stuck(t, r, tx.TxID().String(), outpointOf(tx.Inputs[0]))
+	if n := s.calls.Load(); n != 2 {
+		t.Fatalf("%d submits, want 2", n)
 	}
 }
 
