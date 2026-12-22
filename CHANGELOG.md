@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.4 - 2026-12-22
+
+No wire or file format changes: format 2 is unchanged.
+
+- `withdraw`: a payment the network did not confirm it took is no longer
+  given back to the pool. Its notice is kept marked unconfirmed, its change
+  is held until it mines, and `-redeliver` delivers it only once it is
+  mined, with its proof.
+- A payment still unmined after 6 blocks is sent once more. Only a refusal
+  naming another spender voids it; otherwise every run warns, with the
+  `fund -n 0 -txid` command to take the coin back once the payment is
+  known dead.
+- A clear refusal at withdraw drops a coin spent elsewhere and returns the
+  rest.
+
 ## 0.8.3 - 2026-12-21
 
 No wire or file format changes: format 2 is unchanged.
