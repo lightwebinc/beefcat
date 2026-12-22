@@ -342,6 +342,7 @@ func (g *global) engine(ctx context.Context, h *opened, wait time.Duration) (*en
 	if err != nil {
 		return nil, usage("settle %q: %v", g.cfg.Settle, err)
 	}
+	settler = wrapSettler(settler)
 	tip, err := hc.CurrentHeight(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("the header source %s: %w", g.cfg.Headers, err)
@@ -446,7 +447,13 @@ func (e *engine) recover(ctx context.Context) error {
 // from one the network refused, an input of it spent by another
 // transaction, is taken out of the pool with a banner, since that
 // transaction never mines. One the chain view cannot answer for stays held.
+// wrapSettler wraps the settlement leg; tests replace it.
+var wrapSettler = func(s publish.Settler) publish.Settler { return s }
+
 func (e *engine) collect(ctx context.Context) error {
+	if err := e.pendingNotices(ctx); err != nil {
+		return err
+	}
 	pool := e.h.e.Pool
 	held := map[string][]bwallet.Output{}
 	for _, o := range pool.Outputs() {
@@ -491,6 +498,10 @@ func (e *engine) collect(ctx context.Context) error {
 			}
 		case !errors.Is(err, nodeapi.ErrNotMined):
 			e.g.say("change from %s is held: the chain view could not say whether it mined (%v)", txid, err)
+		default:
+			if n, _, nerr := e.g.readNotice(txid); nerr == nil && !n.Unconfirmed && n.Tip != 0 && e.payer.Tip >= n.Tip+stuckBlocks {
+				e.g.say("WARNING: payment %s has not mined in %d blocks; its change is held. If it never mines, beefcat fund -n 0 -txid TXID takes back a coin of it no transaction spent", txid, e.payer.Tip-n.Tip)
+			}
 		}
 	}
 	return nil

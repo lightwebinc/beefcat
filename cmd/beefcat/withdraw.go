@@ -14,11 +14,14 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/script"
+	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
+	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/funding"
 	"github.com/lightwebinc/bcommon/mint"
+	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/producer"
 
 	"github.com/lightwebinc/beefcat/internal/peerpay"
@@ -58,7 +61,15 @@ mines it. One not mined by then can still mine: its change is held, and
 the next fund, sweep or withdraw puts it in the pool once it has mined. A
 payment the network refuses, because a coin it spends is spent by another
 transaction, never mines: a banner says so, its change is not booked, and
-a withdraw still waiting for it exits nonzero.
+a withdraw still waiting for it exits nonzero. A broadcast that gives an
+error, such as a timeout, may still have reached the network: it is waited
+for the same way. Not mined by then, its change is held, the withdraw exits
+nonzero, and its notice is marked unconfirmed: -redeliver delivers it only
+once the chain shows it mined. Still unmined 6 blocks later, the next fund,
+sweep, withdraw or -redeliver sends it again, once; refused for a coin
+another transaction spent, it is void and its change is taken out.
+Otherwise each run warns: its coin stays out of the pool until you have
+made sure it will never mine and take the coin back with fund -txid.
 
 Nothing is spent without -yes.`
 
@@ -81,8 +92,16 @@ type notice struct {
 	// Refused is why the network refused the payment, once beefcat has
 	// found it refused: it never mines, and its notice is not delivered
 	// again.
-	Refused string    `json:"refused,omitempty"`
-	At      time.Time `json:"at"`
+	Refused string `json:"refused,omitempty"`
+	// Unconfirmed is set from before the payment's broadcast until the
+	// network takes it or it mines: while set, the payment may or may not
+	// be on the network, and -redeliver delivers it only once it mines.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
+	// Tip is the chain's height when the payment was made: an unconfirmed
+	// one still unmined stuckBlocks later is sent again, once (Resent).
+	Tip    uint32    `json:"tip,omitempty"`
+	Resent bool      `json:"resent,omitempty"`
+	At     time.Time `json:"at"`
 }
 
 // deliver puts a payment in its recipient's inbox; tests replace it.
@@ -153,6 +172,21 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 				fmt.Sprintf("Payment %s: %s", n.Txid, n.Refused),
 				"It will never be mined, so its notice names a payment that is void, and nothing was sent to "+n.MessageBox+". The notice stays in "+path+".")
 			return errors.New("withdraw: the network refused that payment; its notice is not delivered")
+		}
+		if n.Unconfirmed {
+			e, err := g.engine(ctx, h, *wait)
+			if err != nil {
+				return err
+			}
+			if n, err = e.pending(ctx, n, path); err != nil {
+				return err
+			}
+			switch {
+			case n.Refused != "":
+				return errors.New("withdraw: the network refused that payment; its notice is not delivered")
+			case n.Unconfirmed:
+				return fmt.Errorf("withdraw: payment %s is not known to be mined: wait for it to mine and run -redeliver again; if it never mines, it may have been double spent, and its notice must not be delivered", n.Txid)
+			}
 		}
 		if *walletURL != "" && *box != "" {
 			return usage("-redeliver goes to one place: -wallet or -messagebox, not both")
@@ -302,32 +336,59 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 		e.payer.GiveBack()
 		return fmt.Errorf("withdraw: %w", err)
 	}
-	// The notice is on disk before the payment is on the network.
+	// The notice is on disk, marked unconfirmed, before the payment is on
+	// the network: the mark comes off once the network takes it or it mines.
 	n.Txid, n.Satoshis, n.BeefHex, n.At = tx.TxID().String(), tx.Outputs[0].Satoshis, hex.EncodeToString(beef), time.Now().UTC()
+	n.Unconfirmed, n.Tip = true, e.payer.Tip
 	path, err := g.writeNotice(n)
 	if err != nil {
 		e.payer.GiveBack()
 		return err
 	}
 	g.say("payment %s: %d sat to %s, broadcasting via %s (%d bytes)", n.Txid, n.Satoshis, to, e.payer.Settler.Name(), tx.Size())
-	if err := e.payer.Settler.Submit(ctx, tx); err != nil {
-		e.payer.GiveBack()
-		_ = os.Remove(path)
-		return fmt.Errorf("withdraw: the network did not take the payment, and nothing was spent: %w", err)
-	}
-	_, _ = fmt.Fprintf(g.stdout, "paid %d sat to %s\n  txid   %s\n  notice %s\n", n.Satoshis, to, n.Txid, path)
+	var mp *transaction.MerklePath
+	var height uint32
 	var derr error
-	if n.Recipient != "" {
-		derr = g.deliverNotice(ctx, sg, n, path)
+	back, given := false, false
+	serr := e.payer.Settler.Submit(ctx, tx)
+	switch {
+	case serr != nil && refusal(serr, n.Txid):
+		// A plain refusal: the payment never mines. A coin the refusal
+		// names another spender of is dropped, never returned; any other
+		// goes back to the pool.
+		err = fmt.Errorf("payment: %w: %w", producer.ErrRefused, serr)
+		given = true
+		coin, ok := e.payer.Reserved(fee)
+		var se *nodeapi.SpentError
+		if ok && errors.As(serr, &se) && se.By != "" && strings.EqualFold(se.Outpoint, coin.Outpoint()) {
+			// The reservation is left to end with this run: GiveBack would
+			// put the spent coin back.
+			e.dropCoin(coin, n.Txid, se.By)
+		} else {
+			e.payer.GiveBack()
+			back = ok
+		}
+	case serr != nil:
+		// A timeout or a network error says nothing either way: the payment
+		// may be on the network. The coin stays reserved, and the wait says
+		// whether it mines, or another transaction spent its coin.
+		g.say("payment %s: the broadcast gave an error (%v); waiting to see whether it mines", n.Txid, serr)
+		mp, height, err = e.payer.Await(ctx, "payment", tx)
+	default:
+		n.Unconfirmed = false
+		_, _ = fmt.Fprintf(g.stdout, "paid %d sat to %s\n  txid   %s\n  notice %s\n", n.Satoshis, to, n.Txid, path)
+		derr = g.settleNotice(ctx, sg, n, path)
+		mp, height, err = e.payer.Await(ctx, "payment", tx)
 	}
-	mp, height, err := e.payer.Await(ctx, "payment", tx)
 	switch {
 	case errors.Is(err, producer.ErrRefused):
 		// It never mines: its change is not booked, and its coin goes back
 		// to the pool only if the refusal did not show it spent by another
 		// transaction (producer.Payer.Await takes such a coin out).
-		_, back := e.payer.Reserved(fee)
-		e.payer.GiveBack()
+		if !given {
+			_, back = e.payer.Reserved(fee)
+			e.payer.GiveBack()
+		}
 		coin := "The coin it spent is spent by another transaction and is out of the pool."
 		if back {
 			coin = "The coin it spent is back in the pool."
@@ -335,14 +396,217 @@ func cmdWithdraw(ctx context.Context, g *global, args []string) error {
 		return errors.Join(errors.New("withdraw: the network refused the payment"), g.refusedPayment(n.Txid, err, "No change from it is booked. "+coin), derr)
 	case err != nil:
 		// Not mined in time, or the chain view could not say: the payment
-		// can still mine, so its change is held (engine.collect).
+		// can still mine, so its change is held (engine.collect), and its
+		// coin is not handed out again.
 		e.payer.Change(tx, 0, nil)
+		if serr != nil {
+			redo := ""
+			if n.Recipient != "" {
+				redo = fmt.Sprintf(" Once it mines, deliver it with beefcat withdraw -redeliver %s.", n.Txid)
+			}
+			return fmt.Errorf("withdraw: payment %s was sent but is unconfirmed (%w).%s Its change is already booked, and is spendable once the payment mines. Its notice stays in %s", n.Txid, serr, redo, path)
+		}
 		g.say("the payment is broadcast and not known to be mined (%v); its change is held until a later fund, sweep or withdraw finds it mined", err)
 		return derr
 	}
 	e.payer.Change(tx, height, mp)
+	if serr != nil {
+		// It mined after all: the notice loses its mark and gains the proof.
+		n.Unconfirmed = false
+		beef, berr := funding.BEEF(tx)
+		if berr == nil {
+			n.BeefHex = hex.EncodeToString(beef)
+		} else {
+			berr = fmt.Errorf("withdraw: the notice keeps the payment without its proof: %w", berr)
+		}
+		_, _ = fmt.Fprintf(g.stdout, "paid %d sat to %s\n  txid   %s\n  notice %s\n", n.Satoshis, to, n.Txid, path)
+		derr = errors.Join(berr, g.settleNotice(ctx, sg, n, path))
+	}
 	_, _ = fmt.Fprintf(g.stdout, "  mined at height %d; pool %d output(s), %d sat\n", height, h.e.Pool.Count(), h.e.Pool.Balance())
 	return derr
+}
+
+// settleNotice records a payment the network has taken: the notice is
+// rewritten first, so its marks are on disk whatever the delivery does, then
+// a payment to an identity key is delivered.
+func (g *global) settleNotice(ctx context.Context, w wallet.Interface, n notice, path string) error {
+	if _, err := g.writeNotice(n); err != nil {
+		return err
+	}
+	if n.Recipient != "" {
+		return g.deliverNotice(ctx, w, n, path)
+	}
+	return nil
+}
+
+// refusal is whether a broadcast error of payment txid is the network's
+// plain refusal, rather than a timeout or a network error that says nothing
+// either way. A double spend that names txid itself as the spender is the
+// payment on the network, not a refusal.
+func refusal(err error, txid string) bool {
+	if !errors.Is(err, nodeapi.ErrDoubleSpent) && !errors.Is(err, producer.ErrRefused) {
+		return false
+	}
+	var se *nodeapi.SpentError
+	return !errors.As(err, &se) || !strings.EqualFold(se.By, txid)
+}
+
+// dropCoin takes a coin that transaction by spent out of the pool, should it
+// be there, as producer.Payer does: txid is the payment it was to pay for.
+func (e *engine) dropCoin(coin bwallet.Output, txid, by string) {
+	if _, err := e.h.e.Pool.Remove(coin); err != nil {
+		e.g.say("payment %s: its coin %s is spent by %s and could not be taken out of the pool: %v", txid, coin.Outpoint(), by, err)
+		return
+	}
+	e.g.say("payment %s: its coin %s is spent by %s, so it is out of the pool and is not returned", txid, coin.Outpoint(), by)
+}
+
+// stuckBlocks is how many blocks an unconfirmed payment may stay unmined
+// before it is sent again, once, and its held change is warned of.
+const stuckBlocks = 6
+
+// pending settles the notice, at path, of a payment whose broadcast gave an
+// error, from what the chain view says of it now:
+//
+//   - mined: its change is booked (a run that stopped before booking it
+//     loses nothing; the pool skips change it holds), and the notice loses
+//     its mark and gains the proof;
+//   - refused, a coin of it spent by another transaction: its held change
+//     is taken out, with a banner, and the notice is marked refused;
+//   - unmined stuckBlocks after it was made: it is sent again, once (the
+//     notice marked so first). A refusal naming another spender of an input
+//     is the refusal above. Anything else, acceptance, "already known", a
+//     server error, leaves it waiting, with a warning each run. No coin is
+//     ever given back here: one for a payment still alive would be spent
+//     twice. The operator takes it back with fund -txid.
+//
+// The error is only one of writing the home.
+func (e *engine) pending(ctx context.Context, n notice, path string) (notice, error) {
+	raw, err := hex.DecodeString(n.BeefHex)
+	if err != nil {
+		return n, fmt.Errorf("notice %s: %w", path, err)
+	}
+	tx, err := transaction.NewTransactionFromBEEF(raw)
+	if err != nil {
+		return n, fmt.Errorf("notice %s: %w", path, err)
+	}
+	proofs := producer.Proofs{Source: e.chain, Spends: e.chain}
+	mp, height, err := proofs.OfTx(ctx, tx)
+	switch {
+	case err == nil:
+		e.payer.Change(tx, height, mp)
+		tx.MerklePath = mp
+		beef, err := funding.BEEF(tx)
+		if err != nil {
+			return n, fmt.Errorf("payment %s: %w", n.Txid, err)
+		}
+		n.Unconfirmed, n.BeefHex = false, hex.EncodeToString(beef)
+		if _, err := e.g.writeNotice(n); err != nil {
+			return n, err
+		}
+		e.g.say("payment %s: mined at height %d; its change is booked and its notice confirmed", n.Txid, height)
+		return n, nil
+	case errors.Is(err, producer.ErrRefused):
+		return e.refusePending(ctx, n, tx, err)
+	case !errors.Is(err, nodeapi.ErrNotMined):
+		e.g.say("payment %s is unconfirmed: the chain view could not say whether it mined (%v)", n.Txid, err)
+		return n, nil
+	}
+	age := e.payer.Tip - min(e.payer.Tip, n.Tip)
+	if n.Tip == 0 || age < stuckBlocks {
+		return n, nil
+	}
+	if !n.Resent {
+		// Once, whatever comes of it: the mark is on disk first.
+		n.Resent = true
+		if _, err := e.g.writeNotice(n); err != nil {
+			return n, err
+		}
+		serr := e.payer.Settler.Submit(ctx, tx)
+		var se *nodeapi.SpentError
+		if serr != nil && refusal(serr, n.Txid) && errors.As(serr, &se) && se.By != "" {
+			return e.refusePending(ctx, n, tx, fmt.Errorf("%w: %w", producer.ErrRefused, serr))
+		}
+		if serr == nil {
+			e.g.say("payment %s: unmined after %d blocks, sent again; the network took it", n.Txid, age)
+		} else {
+			e.g.say("payment %s: unmined after %d blocks, sent again: %v", n.Txid, age, serr)
+		}
+	}
+	var ins []string
+	for _, in := range tx.Inputs {
+		if in.SourceTXID != nil {
+			ins = append(ins, "beefcat fund -n 0 -txid "+in.SourceTXID.String())
+		}
+	}
+	e.g.say("WARNING: payment %s has not mined in %d blocks; its change is held and the coin it spent is out of the pool. Once you have made sure it will never mine (no input of it is spent, and the network does not hold it), %s takes the coin back", n.Txid, age, strings.Join(ins, " and "))
+	return n, nil
+}
+
+// refusePending settles a pending payment the network refused (why), an
+// input of it spent by another transaction. The notice is marked refused,
+// with a banner, before the pool changes: its held change is taken out, and
+// a coin named spent by another transaction is dropped. A run that stops
+// between the two finishes the pool step from the notice (pendingNotices).
+func (e *engine) refusePending(ctx context.Context, n notice, tx *transaction.Transaction, why error) (notice, error) {
+	var sats uint64
+	for _, o := range e.h.e.Pool.Outputs() {
+		if o.TxID == n.Txid {
+			sats += o.Satoshis
+		}
+	}
+	note := fmt.Sprintf("Its change, %d sat, was held in the pool until it mined, and is taken out.", sats)
+	note += strandedCoins(ctx, e.chain, tx, e.h.e.Pool.Outputs())
+	if err := e.g.refusedPayment(n.Txid, why, note); err != nil {
+		return n, err
+	}
+	n.Refused = strings.TrimPrefix(why.Error(), "payment: ")
+	var se *nodeapi.SpentError
+	if errors.As(why, &se) && se.By != "" {
+		for _, in := range tx.Inputs {
+			if in.SourceTXID != nil && strings.EqualFold(fmt.Sprintf("%s.%d", in.SourceTXID, in.SourceTxOutIndex), se.Outpoint) {
+				e.dropCoin(bwallet.Output{TxID: in.SourceTXID.String(), Vout: in.SourceTxOutIndex}, n.Txid, se.By)
+			}
+		}
+	}
+	return n, e.dropChange(n.Txid)
+}
+
+// dropChange takes the held change of refused payment txid out of the pool.
+func (e *engine) dropChange(txid string) error {
+	for _, o := range e.h.e.Pool.Outputs() {
+		if o.TxID == txid {
+			if _, err := e.h.e.Pool.Remove(o); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// pendingNotices settles every unconfirmed notice in the home (pending).
+func (e *engine) pendingNotices(ctx context.Context) error {
+	paths, err := filepath.Glob(filepath.Join(e.g.home, "payments", "*.json"))
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		n, _, err := e.g.readNotice(strings.TrimSuffix(filepath.Base(path), ".json"))
+		if err != nil || !n.Unconfirmed {
+			continue
+		}
+		if n.Refused != "" {
+			// Marked refused by a run that stopped before the pool step.
+			if err := e.dropChange(n.Txid); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := e.pending(ctx, n, path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // refusedPayment says, loudly, that the network will never mine payment
