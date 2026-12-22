@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -506,22 +508,142 @@ func TestWithdrawRefusedKeepsTheDeliveryError(t *testing.T) {
 	}
 }
 
-// A payment whose submit gives an error is not known refused: its notice
-// stays, marked unconfirmed, so a payment that mines after all can still
-// be delivered (R217).
-func TestWithdrawSubmitErrorKeepsNotice(t *testing.T) {
+// timeoutOnce makes the chain take the first transaction sent and answer
+// its sender with an error, as a broadcast that times out after the network
+// took it does. It records the transaction.
+func timeoutOnce(c *testchain.Chain, sent **transaction.Transaction) {
+	var inner atomic.Bool
+	c.Refuse = func(tx *transaction.Transaction) string {
+		if inner.Swap(true) {
+			return ""
+		}
+		*sent = tx
+		if err := c.Send(tx); err != nil {
+			return err.Error()
+		}
+		return "timeout"
+	}
+}
+
+// noticeOf reads the home's notice of payment txid.
+func noticeOf(t *testing.T, home, txid string) notice {
+	t.Helper()
+	var n notice
+	raw, err := os.ReadFile(filepath.Join(home, "payments", txid+".json"))
+	if err == nil {
+		err = json.Unmarshal(raw, &n)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A payment whose broadcast times out after the network took it is
+// waited for: not mined in time, its change is held, its coin is not handed
+// out again, and its notice is marked unconfirmed. -redeliver refuses it
+// until it mines, then delivers it with its proof (R217).
+func TestWithdrawTimeoutThenMine(t *testing.T) {
 	r := newRig(t, 1)
-	r.chain.Refuse = func(*transaction.Transaction) string { return "no answer" }
-	code, o, e := cat(t, nil, "withdraw", "-home", r.home, "-sats", "5000", "-yes", address(t))
-	if code == 0 || !strings.Contains(e, "was not confirmed sent") || !strings.Contains(e, "-redeliver") {
+	r.chain.SetHold(true)
+	var sent *transaction.Transaction
+	timeoutOnce(r.chain, &sent)
+	rk, err := ec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveries := 0
+	old := deliver
+	deliver = func(_ context.Context, _ string, _ wallet.Interface, _ peerpay.Message) error {
+		deliveries++
+		return nil
+	}
+	defer func() { deliver = old }()
+	link := "peerpay:" + hex.EncodeToString(rk.PubKey().Compressed()) + "?url=https%3A%2F%2Fbox.example.com"
+	code, o, e := cat(t, nil, "withdraw", "-home", r.home, "-sats", "5000", "-wait", "100ms", "-yes", link)
+	if code == 0 || !strings.Contains(e, "was sent but is unconfirmed") || !strings.Contains(e, "-redeliver") || !strings.Contains(e, "change is already booked") || deliveries != 0 {
+		t.Fatalf("exit %d, %d deliveries\n%s%s", code, deliveries, o, e)
+	}
+	txid := sent.TxID().String()
+	in := sent.Inputs[0]
+	spent := fmt.Sprintf("%s.%d", in.SourceTXID, in.SourceTxOutIndex)
+	held := 0
+	for _, c := range pool(t, r.home) {
+		if c.Outpoint() == spent {
+			t.Fatalf("the payment's coin is back in the pool: %+v", c)
+		}
+		if c.TxID == txid && c.Unproven {
+			held++
+		}
+	}
+	if held != 1 {
+		t.Fatalf("the change is not held: %d", held)
+	}
+	if n := noticeOf(t, r.home, txid); !n.Unconfirmed || n.Refused != "" {
+		t.Fatalf("notice: %+v", n)
+	}
+	// Not mined: -redeliver refuses it.
+	code, o, e = cat(t, nil, "withdraw", "-home", r.home, "-redeliver", txid)
+	if code == 0 || deliveries != 0 || !strings.Contains(e, "wait for it to mine") || !strings.Contains(e, "double spent") {
+		t.Fatalf("-redeliver before mining: exit %d, %d deliveries\n%s%s", code, deliveries, o, e)
+	}
+	r.chain.Mine()
+	code, o, e = cat(t, nil, "withdraw", "-home", r.home, "-redeliver", txid)
+	if code != 0 || deliveries != 1 {
+		t.Fatalf("-redeliver after mining: exit %d, %d deliveries\n%s%s", code, deliveries, o, e)
+	}
+	n := noticeOf(t, r.home, txid)
+	if n.Unconfirmed || !n.Delivered {
+		t.Fatalf("notice after mining: %+v", n)
+	}
+	raw, _ := hex.DecodeString(n.BeefHex)
+	tx, err := transaction.NewTransactionFromBEEF(raw)
+	if err != nil || tx.MerklePath == nil {
+		t.Fatalf("the notice's BEEF carries no proof: %v", err)
+	}
+	// The change is collected, and the coin is still not spendable.
+	if code, o, e := cat(t, nil, "fund", "-home", r.home, "-n", "0"); code != 0 {
+		t.Fatalf("fund: %d\n%s%s", code, o, e)
+	}
+	collected := false
+	for _, c := range pool(t, r.home) {
+		if c.Outpoint() == spent {
+			t.Fatalf("the payment's coin is in the pool: %+v", c)
+		}
+		collected = collected || (c.TxID == txid && !c.Unproven)
+	}
+	if !collected {
+		t.Fatal("the change of the mined payment is not collected")
+	}
+}
+
+// A broadcast error for a payment whose coin another transaction spent is a
+// refusal: the notice is marked refused and the coin is out of the pool.
+func TestWithdrawSubmitDoubleSpent(t *testing.T) {
+	r := newRig(t, 1)
+	var spent string
+	r.chain.Refuse = func(tx *transaction.Transaction) string {
+		in := tx.Inputs[0]
+		spent = fmt.Sprintf("%s.%d", in.SourceTXID, in.SourceTxOutIndex)
+		r.chain.SpendElsewhere(in.SourceTXID.String(), in.SourceTxOutIndex, other)
+		return "missing or spent input"
+	}
+	code, o, e := cat(t, nil, "withdraw", "-home", r.home, "-q", "-sats", "5000", "-wait", "1m", "-yes", address(t))
+	if code != exitError {
 		t.Fatalf("exit %d\n%s%s", code, o, e)
 	}
+	loud(t, e, "THE NETWORK REFUSED THE PAYMENT: IT WILL NEVER BE MINED")
 	matches, _ := filepath.Glob(filepath.Join(r.home, "payments", "*.json"))
 	if len(matches) != 1 {
 		t.Fatalf("notices: %v", matches)
 	}
-	b, err := os.ReadFile(matches[0])
-	if err != nil || !strings.Contains(string(b), `"unconfirmed": true`) {
-		t.Fatalf("notice not marked: %s %v", b, err)
+	txid := strings.TrimSuffix(filepath.Base(matches[0]), ".json")
+	if n := noticeOf(t, r.home, txid); n.Refused == "" {
+		t.Fatalf("the notice is not marked refused: %+v", n)
+	}
+	for _, c := range pool(t, r.home) {
+		if c.Outpoint() == spent || c.TxID == txid {
+			t.Fatalf("the pool keeps %+v", c)
+		}
 	}
 }
