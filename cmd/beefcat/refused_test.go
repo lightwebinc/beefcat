@@ -20,6 +20,8 @@ import (
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/bwallet"
+	"github.com/lightwebinc/bcommon/producer"
+	"github.com/lightwebinc/bcommon/publish"
 	"github.com/lightwebinc/bcommon/testchain"
 
 	"github.com/lightwebinc/beefcat/internal/peerpay"
@@ -645,5 +647,146 @@ func TestWithdrawSubmitDoubleSpent(t *testing.T) {
 		if c.Outpoint() == spent || c.TxID == txid {
 			t.Fatalf("the pool keeps %+v", c)
 		}
+	}
+}
+
+// inPool is whether the home's pool holds outpoint op, and whether it holds
+// any change of txid.
+func inPool(t *testing.T, home, op, txid string) (coin, change bool) {
+	t.Helper()
+	for _, c := range pool(t, home) {
+		coin = coin || c.Outpoint() == op
+		change = change || c.TxID == txid
+	}
+	return coin, change
+}
+
+func outpointOf(in *transaction.TransactionInput) string {
+	return fmt.Sprintf("%s.%d", in.SourceTXID, in.SourceTxOutIndex)
+}
+
+// A payment whose broadcast gave an error and that the network never took
+// is sent again by a later run once it is stuckBlocks unmined: refused, its
+// coin is back in the pool, its held change is out, and its notice is
+// marked refused.
+func TestWithdrawNeverTakenIsSentAgain(t *testing.T) {
+	r := newRig(t, 1)
+	var sent atomic.Pointer[transaction.Transaction]
+	r.chain.Refuse = func(tx *transaction.Transaction) string {
+		sent.Store(tx)
+		return "no answer"
+	}
+	code, o, e := cat(t, nil, "withdraw", "-home", r.home, "-sats", "5000", "-wait", "100ms", "-yes", address(t))
+	if code == 0 || !strings.Contains(e, "was sent but is unconfirmed") {
+		t.Fatalf("exit %d\n%s%s", code, o, e)
+	}
+	tx := sent.Load()
+	txid, op := tx.TxID().String(), outpointOf(tx.Inputs[0])
+	if coin, change := inPool(t, r.home, op, txid); coin || !change {
+		t.Fatalf("after the error: coin in pool %v, change held %v", coin, change)
+	}
+	// A later run before stuckBlocks leaves it waiting.
+	if code, o, e := cat(t, nil, "fund", "-home", r.home, "-n", "0"); code != 0 || strings.Contains(e, "REFUSED") {
+		t.Fatalf("fund: %d\n%s%s", code, o, e)
+	}
+	if n := noticeOf(t, r.home, txid); !n.Unconfirmed || n.Resent || n.Refused != "" {
+		t.Fatalf("notice before %d blocks: %+v", stuckBlocks, n)
+	}
+	if _, err := r.chain.Generate(stuckBlocks, "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"); err != nil {
+		t.Fatal(err)
+	}
+	code, o, e = cat(t, nil, "fund", "-home", r.home, "-q", "-n", "0")
+	if code != 0 {
+		t.Fatalf("fund: %d\n%s%s", code, o, e)
+	}
+	e = loud(t, e, "THE NETWORK REFUSED THE PAYMENT")
+	if !strings.Contains(e, "back in the pool") {
+		t.Fatalf("the banner does not say the coin is back:\n%s", e)
+	}
+	if coin, change := inPool(t, r.home, op, txid); !coin || change {
+		t.Fatalf("after the resend: coin in pool %v, change held %v", coin, change)
+	}
+	if n := noticeOf(t, r.home, txid); n.Refused == "" {
+		t.Fatalf("the notice is not marked refused: %+v", n)
+	}
+}
+
+// A run that stopped after the broadcast error, before booking the change,
+// loses nothing: a later run finds the payment mined from its notice and
+// books the change.
+func TestWithdrawCrashBeforeChange(t *testing.T) {
+	r := newRig(t, 1)
+	r.chain.SetHold(true)
+	var sent *transaction.Transaction
+	timeoutOnce(r.chain, &sent)
+	if code, o, e := cat(t, nil, "withdraw", "-home", r.home, "-sats", "5000", "-wait", "100ms", "-yes", address(t)); code == 0 {
+		t.Fatalf("exit %d\n%s%s", code, o, e)
+	}
+	txid := sent.TxID().String()
+	// The crash: the change was never booked.
+	w, err := bwallet.Open(r.home, wire.Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range w.Pool.Outputs() {
+		if c.TxID == txid {
+			if _, err := w.Pool.Remove(c); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, change := inPool(t, r.home, "", txid); change {
+		t.Fatal("the change is still held")
+	}
+	r.chain.Mine()
+	if code, o, e := cat(t, nil, "fund", "-home", r.home, "-n", "0"); code != 0 {
+		t.Fatalf("fund: %d\n%s%s", code, o, e)
+	}
+	booked := false
+	for _, c := range pool(t, r.home) {
+		booked = booked || (c.TxID == txid && !c.Unproven)
+	}
+	if !booked {
+		t.Fatal("the change of the mined payment is not booked")
+	}
+	if n := noticeOf(t, r.home, txid); n.Unconfirmed {
+		t.Fatalf("notice: %+v", n)
+	}
+}
+
+// refusingSettler refuses every transaction, naming no spender.
+type refusingSettler struct {
+	sent atomic.Pointer[transaction.Transaction]
+}
+
+func (s *refusingSettler) Submit(_ context.Context, tx *transaction.Transaction) error {
+	s.sent.Store(tx)
+	return fmt.Errorf("%w: policy", producer.ErrRefused)
+}
+
+func (s *refusingSettler) Name() string { return "refusing" }
+
+// A plain refusal at broadcast that names no spender puts the coin back in
+// the pool.
+func TestWithdrawPlainRefusalReturnsCoin(t *testing.T) {
+	r := newRig(t, 1)
+	s := &refusingSettler{}
+	old := wrapSettler
+	wrapSettler = func(publish.Settler) publish.Settler { return s }
+	defer func() { wrapSettler = old }()
+	code, o, e := cat(t, nil, "withdraw", "-home", r.home, "-q", "-sats", "5000", "-yes", address(t))
+	if code != exitError {
+		t.Fatalf("exit %d\n%s%s", code, o, e)
+	}
+	e = loud(t, e, "THE NETWORK REFUSED THE PAYMENT")
+	if !strings.Contains(e, "back in the pool") {
+		t.Fatalf("banner:\n%s", e)
+	}
+	tx := s.sent.Load()
+	if coin, change := inPool(t, r.home, outpointOf(tx.Inputs[0]), tx.TxID().String()); !coin || change {
+		t.Fatalf("coin in pool %v, change %v", coin, change)
+	}
+	if n := noticeOf(t, r.home, tx.TxID().String()); n.Refused == "" {
+		t.Fatalf("notice: %+v", n)
 	}
 }
