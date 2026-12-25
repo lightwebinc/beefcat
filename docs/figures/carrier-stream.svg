@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif">
+  <title id="t">beefcat: netcat for the BEEF data carrier, with SPV</title>
+  <desc id="d">A sender signs each chunk of its input into a carrier that spends one output it had mined on the BSV blockchain, and sends the carriers with their proof to a receiver. The receiver, with nothing but block headers from a source it chooses, proves that the bytes are what was sent, that a named key signed them and that the key had postage mined, before it writes one byte.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#9aa3b5"/>
+    </marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#5b93f5"/>
+    </marker>
+    <style>
+      .box { fill: #14171e; stroke: #4a5366; stroke-width: 1.5; }
+      .node { fill: #0b1426; stroke: #5b93f5; stroke-width: 1.5; }
+      .key { fill: #2f6fde; }
+      .h { font-size: 15px; font-weight: 650; fill: #eef1f7; }
+      .s { font-size: 12.5px; fill: #b4bccb; }
+      .w { font-size: 15px; font-weight: 650; fill: #ffffff; }
+      .wb { font-size: 12px; font-weight: 500; fill: #ffffff; }
+      .lab { font-size: 12px; fill: #b4bccb; }
+      .line { stroke: #9aa3b5; stroke-width: 1.6; fill: none; }
+      .plane { stroke: #5b93f5; stroke-width: 2.4; fill: none; }
+    </style>
+  </defs>
+    <rect width="960" height="400" fill="#000000"/>
+
+  <!-- input -->
+  <rect class="box" x="24" y="152" width="140" height="76" rx="12"/>
+  <text class="h" x="38" y="180">Any bytes</text>
+  <text class="s" x="38" y="200">a file or a pipe,</text>
+  <text class="s" x="38" y="216">on standard input</text>
+  <path class="line" d="M164 190H196" marker-end="url(#a)"/>
+
+  <!-- sender -->
+  <rect class="key" x="200" y="140" width="180" height="100" rx="12"/>
+  <text class="w" x="216" y="170">Sender</text>
+  <text class="wb" x="216" y="192">beefcat: signs each</text>
+  <text class="wb" x="216" y="209">chunk into a carrier,</text>
+  <text class="wb" x="216" y="226">one mined output each</text>
+
+  <!-- chain -->
+  <rect class="box" x="200" y="280" width="180" height="76" rx="12"/>
+  <text class="h" x="216" y="308">BSV chain</text>
+  <text class="s" x="216" y="328">postage: outputs the</text>
+  <text class="s" x="216" y="344">sender had mined</text>
+  <path class="line" d="M290 240V276" marker-end="url(#a)"/>
+
+  <!-- the stream -->
+  <path class="plane" d="M380 190H540" marker-end="url(#b)"/>
+  <text class="lab" x="392" y="178">carriers with proof,</text>
+  <text class="lab" x="392" y="210">in BEEF, over TCP</text>
+
+  <!-- receiver -->
+  <rect class="key" x="544" y="140" width="190" height="100" rx="12"/>
+  <text class="w" x="560" y="170">Receiver</text>
+  <text class="wb" x="560" y="192">beefcat -l: proves three</text>
+  <text class="wb" x="560" y="209">things before it writes</text>
+  <text class="wb" x="560" y="226">one byte</text>
+
+  <!-- headers -->
+  <rect class="box" x="544" y="280" width="190" height="76" rx="12"/>
+  <text class="h" x="560" y="308">Block headers</text>
+  <text class="s" x="560" y="328">from a source the</text>
+  <text class="s" x="560" y="344">receiver chooses</text>
+  <path class="line" d="M639 280V244" marker-end="url(#a)"/>
+
+  <!-- the three proofs -->
+  <path class="line" d="M734 190H788" marker-end="url(#a)"/>
+  <path class="line" d="M762 190V78H788" marker-end="url(#a)"/>
+  <path class="line" d="M762 190V312H788" marker-end="url(#a)"/>
+
+  <rect class="box" x="792" y="40" width="152" height="76" rx="12"/>
+  <text class="h" x="806" y="68">Unaltered</text>
+  <text class="s" x="806" y="88">exactly the bytes</text>
+  <text class="s" x="806" y="104">that were sent</text>
+
+  <rect class="box" x="792" y="152" width="152" height="76" rx="12"/>
+  <text class="h" x="806" y="180">Signed</text>
+  <text class="s" x="806" y="200">a named key</text>
+  <text class="s" x="806" y="216">signed them</text>
+
+  <rect class="box" x="792" y="274" width="152" height="76" rx="12"/>
+  <text class="h" x="806" y="302">Postage paid</text>
+  <text class="s" x="806" y="322">that key had</text>
+  <text class="s" x="806" y="338">postage mined</text>
+
+  <text class="lab" x="24" y="384">The data is never mined: a carrier is a signed transaction that cannot be mined, spending one output of a transaction that was.</text>
+</svg>

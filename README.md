@@ -19,6 +19,8 @@ needs nothing but block headers, from a source it chooses, and the proof
 is as strong as that source: see
 [how far the header check goes](docs/verification.md#how-far-the-header-check-goes).
 
+![A sender signs its bytes into carriers on mined postage, and a receiver with only block headers proves three things before it writes](docs/figures/carrier-stream.svg)
+
 ```console
 receiver$ beefcat -l 9000 -k 02cafeca...cafecafe -fs-only > received.txt
 sender$   beefcat -to 03abbaab...baabbaabba receiver.example.com 9000 < message.txt
