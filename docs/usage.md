@@ -625,7 +625,7 @@ byte: a thousand one-line messages cost as much postage as 4 GiB.
 | One frame | 4,259,840 bytes |
 | Outputs in one funding tree | 1,023 |
 | A stream | any length; 2^64 carriers |
-| Connections per listener | one at a time; it exits once a stream verified or data was written |
+| Connections per listener | one at a time; it exits once a stream verified or data was written, or after the first connection with `-once` |
 
 Each carrier carries the funding tree it spends from, so the bytes on the
 wire are the data plus, per carrier, the tree's size and about 430 bytes.
