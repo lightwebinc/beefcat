@@ -299,7 +299,9 @@ copied. The rules are bcommon's
 ### fund
 
 ```text
-beefcat fund [-n N] [-max-age N] [-txid TXID | -beef FILE|-] [-wait DURATION]
+beefcat fund [-n N] [-max-age N] [-txid TXID | -beef FILE|- | -wallet URL -sats S] [-wait DURATION]
+beefcat fund [-n N] -to KEY -wallet URL       postage made out to one reader
+beefcat fund [-n N] -coinbase                 regtest only
 ```
 
 Makes sure the home has postage for N carriers (default 64). It mints one
@@ -417,6 +419,16 @@ A payment not mined by then is broadcast and can still mine. Its change
 is held, not spendable, and the next `fund`, `sweep` or `withdraw` asks
 the chain view about it and puts it in the pool once the payment has
 mined.
+
+A broadcast that gives an error, such as a timeout, may still have reached
+the network, so the payment is waited for the same way and its coin is not
+given back to the pool. Not mined within `-wait`, its change is held, the
+withdraw exits nonzero, and its notice is marked unconfirmed: `-redeliver`
+delivers it only once the chain view shows it mined. Still unmined 6 blocks
+later, the next `fund`, `sweep`, `withdraw` or `-redeliver` sends it again,
+once. Unless the network then refuses it as below, each run warns: the
+coin stays out of the pool until you have made sure the payment will never
+mine and take the coin back with `beefcat fund -n 0 -txid TXID`.
 
 A payment the network refuses, because a coin it spends is spent by
 another transaction, never mines and pays the recipient nothing. beefcat
@@ -613,7 +625,7 @@ byte: a thousand one-line messages cost as much postage as 4 GiB.
 | One frame | 4,259,840 bytes |
 | Outputs in one funding tree | 1,023 |
 | A stream | any length; 2^64 carriers |
-| Connections per listener | one, then it exits |
+| Connections per listener | one at a time; it exits once a stream verified or data was written |
 
 Each carrier carries the funding tree it spends from, so the bytes on the
 wire are the data plus, per carrier, the tree's size and about 430 bytes.
@@ -640,8 +652,10 @@ slower per core. A receiver's first proof costs one request to its header
 source: about 0.3 s against a public service, which is most of the time a
 small transfer takes. A header service of your own removes it.
 
-The data is signed, not encrypted, and the connection is plain TCP.
-Anyone on the path can read it. Nobody on the path can change it
-unnoticed, though they can replay an older stream from the same sender
-to a receiver that does not use `-seen` and `-max-age`:
+The connection is plain TCP. Unless a stream is sealed (`-to`), its data
+is signed, not encrypted, and anyone on the path can read it. Nobody on
+the path can change it unnoticed. A listener refuses a live stream sent
+again; a receiver that takes recordings (`beefcat verify`, `-recorded`)
+and does not use `-seen` and `-max-age` can be handed an older stream
+from the same sender:
 see [verification.md](verification.md#what-spv-cannot-tell-you).
