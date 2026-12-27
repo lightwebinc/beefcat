@@ -50,10 +50,12 @@ outputs it accepted carriers on and takes each once. With `-max-age` it
 takes only postage mined within so many blocks, and then postage is
 perishable: a sender who keeps sending to that receiver mints a fresh
 tree every window, and the cost recurs with the window instead of being
-paid once. Neither reaches past the one receiver. A stream it took still
-verifies at another receiver, because nothing in a carrier names who it
-is for; an index shared between receivers is a host's job and a seam
-here.
+paid once. Neither reaches past the one receiver. A recording it took
+still verifies at another receiver that takes recordings, because a plain
+carrier names no one it is for. What does name a receiver is a live
+stream, which answers one listener's challenge, and postage made out to
+one reader (`fund -to`), which counts only there. An index shared between
+receivers is a host's job and a seam here.
 
 ## Shape
 
@@ -148,4 +150,3 @@ Each of these is a seam, left open rather than closed off.
 | Keeping a listener open for many streams | A drop box |
 | A receiver that watches for retraction after the fact | Today `-unspent` looks once, at verification time |
 | A record of outputs seen that receivers share | Refusing a stream another receiver already took; today each `-seen` file is one receiver's |
-| Postage that names who it is for | A recording refused by every receiver it was not made for; today a seal hides the data from them, but the stream still verifies |

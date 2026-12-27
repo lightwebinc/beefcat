@@ -544,7 +544,7 @@ func noticeOf(t *testing.T, home, txid string) notice {
 // A payment whose broadcast times out after the network took it is
 // waited for: not mined in time, its change is held, its coin is not handed
 // out again, and its notice is marked unconfirmed. -redeliver refuses it
-// until it mines, then delivers it with its proof (R217).
+// until it mines, then delivers it with its proof.
 func TestWithdrawTimeoutThenMine(t *testing.T) {
 	r := newRig(t, 1)
 	r.chain.SetHold(true)

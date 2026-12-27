@@ -204,9 +204,10 @@ borg organization, read from its chain; see
 4. **That this is the stream just sent.** A verified stream proves the
    sender signed it at some time. Someone on the path cannot change a
    stream, but can hand you an older complete stream from the same
-   sender in its place, and it verifies. `-seen FILE` refuses a stream
-   this receiver took before, and `-max-age` one on postage older than
-   you allow. A stream you never took, on postage still young enough,
+   sender in its place, and it verifies. A listener closes that for
+   live streams with its challenge (check 8a). For a recording,
+   `-seen FILE` refuses a stream this receiver took before, and
+   `-max-age` one on postage older than you allow. A stream you never took, on postage still young enough,
    passes both. If freshness matters beyond that, put it in the data: a
    date, a counter, a challenge you chose.
 5. **What this message cost.** Postage is a setup cost. Within a stream,
@@ -218,8 +219,9 @@ borg organization, read from its chain; see
    kept a record of its own (`-seen`), and only of streams it took
    itself. The proof says the sender's key
    paid to exist on the chain, not that it paid for this delivery.
-6. **Anything about secrecy.** The data is signed, not encrypted. Anyone
-   on the path can read it.
+6. **Anything about secrecy.** The proof hides nothing. Unless the
+   stream is sealed to its readers (`-to`), the data is signed, not
+   encrypted, and anyone on the path can read it.
 
 ## How far the header check goes
 
